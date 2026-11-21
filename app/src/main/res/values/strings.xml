@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GameTime</string>
+
+    <!-- Navegação -->
+    <string name="nav_home">Início</string>
+    <string name="nav_shortcuts">Atalhos</string>
+    <string name="nav_settings">Configurações</string>
+
+    <!-- Telas -->
+    <string name="home_title">Bom jogo!</string>
+    <string name="shortcuts_title">Atalhos</string>
+    <string name="settings_title">Configurações</string>
+    <string name="section_controls">Controles</string>
+
+    <!-- Configurações -->
+    <string name="setting_controller_title">Controle</string>
+    <string name="setting_controller_none">Nenhum controle selecionado</string>
+    <string name="setting_on_connect_title">Ação ao conectar controle</string>
+    <string name="setting_on_disconnect_title">Ação ao desconectar controle</string>
+    <string name="action_open_app">Abrir app</string>
+    <string name="action_close_games">Fechar jogos</string>
+    <string name="action_none">Não fazer nada</string>
+    <string name="controller_none_option">Nenhum (desativar)</string>
+
+    <string-array name="connect_actions">
+        <item>@string/action_open_app</item>
+        <item>@string/action_none</item>
+    </string-array>
+    <string-array name="disconnect_actions">
+        <item>@string/action_close_games</item>
+        <item>@string/action_none</item>
+    </string-array>
+
+    <!-- Grade / popup -->
+    <string name="add">Adicionar</string>
+    <string name="menu_open">Abrir</string>
+    <string name="menu_move">Mover</string>
+    <string name="menu_remove">Remover</string>
+    <string name="undo">Desfazer</string>
+    <string name="removed_format">\"%1$s\" removido</string>
+    <string name="added_format">\"%1$s\" adicionado</string>
+    <string name="launch_error_format">Não foi possível abrir \"%1$s\"</string>
+    <string name="shortcut_fallback">Atividade indisponível. Abrindo o app de origem…</string>
+    <string name="shortcut_error">Não foi possível abrir o atalho</string>
+    <string name="move_hint">Setas movem o item. A/Enter confirma, B/Voltar cancela.</string>
+
+    <!-- Pickers -->
+    <string name="add_game_title">Adicionar jogo</string>
+    <string name="add_shortcut_title">Adicionar atalho</string>
+    <string name="no_apps">Nenhum app encontrado</string>
+    <string name="no_shortcuts">Nenhum atalho encontrado</string>
+    <string name="loading">Carregando…</string>
+    <string name="cd_navigate_back">Voltar</string>
+    <string name="search_hint">Buscar…</string>
+    <string name="root_activity_format">%1$s (root)</string>
+    <string name="shortcut_configurable_format">%1$s (configurar)</string>
+    <string name="shortcut_create_failed">Não foi possível criar o atalho</string>
+
+    <!-- Bluetooth -->
+    <string name="bluetooth_missing">Este dispositivo não tem Bluetooth</string>
+    <string name="bluetooth_disabled_title">Bluetooth desligado</string>
+    <string name="bluetooth_disabled_message">Ative o Bluetooth para ver os dispositivos pareados.</string>
+    <string name="bluetooth_still_disabled">O Bluetooth continua desligado</string>
+    <string name="enable">Ativar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="later">Agora não</string>
+    <string name="no_paired_title">Nenhum dispositivo pareado</string>
+    <string name="no_paired_message">Pareie seu controle nas configurações do sistema e volte aqui.</string>
+    <string name="open_bluetooth_settings">Abrir configurações de Bluetooth</string>
+    <string name="permission_bt_denied">Permissão de Bluetooth negada</string>
+
+    <!-- Root -->
+    <string name="root_dialog_title">Acesso root</string>
+    <string name="root_dialog_message">O GameTime usa root para fechar os jogos quando o controle desconectar e para abrir atalhos de atividades restritas. Conceda o acesso quando seu gerenciador de root solicitar.</string>
+    <string name="root_dialog_request">Solicitar acesso</string>
+    <string name="root_granted">Acesso root concedido</string>
+    <string name="root_denied">Acesso root negado. Os jogos não poderão ser fechados automaticamente.</string>
+
+    <!-- Notificações -->
+    <string name="channel_service_name">Serviço de monitoramento</string>
+    <string name="channel_service_description">Notificação persistente do monitoramento do controle</string>
+    <string name="channel_events_name">Eventos do controle</string>
+    <string name="channel_events_description">Avisos de conexão do controle</string>
+    <string name="notification_service_title">GameTime ativo</string>
+    <string name="notification_service_text_format">Monitorando: %1$s</string>
+    <string name="notification_service_text_no_controller">Nenhum controle selecionado</string>
+    <string name="notification_connected_title">Controle conectado</string>
+    <string name="notification_connected_text">Toque para abrir o GameTime</string>
+</resources>
