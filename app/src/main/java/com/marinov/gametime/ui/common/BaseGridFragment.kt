@@ -10,32 +10,43 @@ import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.snackbar.Snackbar
 import com.marinov.gametime.R
+import com.marinov.gametime.logic.settings.SettingsRepository
+import com.marinov.gametime.ui.widget.GridRecyclerView
 import com.marinov.gametime.ui.widget.ItemMenuPopup
+import kotlinx.coroutines.launch
 
 /**
  * Base das grades (Início e Atalhos):
  * - Toque: clique abre, long-press abre o popup, "Mover" arrasta (ItemTouchHelper).
- * - Controle: segurar A/Enter/DPAD_CENTER abre o popup (MENU/SELECT abre direto);
+ * - Controle: o D-pad anda por índice (GridNavigator) e a grade rola o mínimo para o item
+ *   selecionado ficar INTEIRO na tela; segurar A/Enter abre o popup (MENU/SELECT abre direto);
  *   "Mover" entra no modo mover (setas movem, A confirma, B cancela).
  * - A ordem é persistida via persistOrder().
+ * - Itens protegidos (canRemoveItem = false) não mostram a opção "Remover".
+ * - Colunas/ícone/rótulo são dimensionados dentro de onMeasure (GridRecyclerView).
+ * - Trocar de seção volta ao topo; voltar do picker mantém a posição.
  */
-abstract class BaseGridFragment : Fragment() {
+abstract class BaseGridFragment : Fragment(), ScrollResettable {
 
     companion object {
         private const val KEY_ADD = "add_button"
     }
 
     protected lateinit var gridAdapter: AppGridAdapter
-    private lateinit var recycler: RecyclerView
+    private lateinit var recycler: GridRecyclerView
+    private lateinit var navigator: GridNavigator
     private lateinit var touchHelper: ItemTouchHelper
-    private var spanCount = 3
 
+    private var spanCount = 3
     private var movingKey: String? = null
     private var moveSnapshot: List<String>? = null
     private var dragging = false
@@ -47,11 +58,15 @@ abstract class BaseGridFragment : Fragment() {
 
     @StringRes
     abstract fun sectionTitle(): Int
+
     abstract fun observeData()
     abstract fun openItem(item: GridItem)
     abstract fun removeItem(item: GridItem)
     abstract fun startAddFlow()
     abstract fun persistOrder(keys: List<String>)
+
+    /** Sobrescreva para esconder "Remover" de itens protegidos (jogos autodetectados). */
+    protected open fun canRemoveItem(item: GridItem): Boolean = true
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -59,22 +74,65 @@ abstract class BaseGridFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         view.findViewById<TextView>(R.id.section_title).setText(sectionTitle())
-        spanCount = UiUtils.gridSpanCount(requireContext())
 
         gridAdapter = AppGridAdapter(::onItemClick, ::onItemLongClick, ::onItemKey)
+
+        // Contexto da view (configuração real da Activity), sem depender do ciclo do Fragment.
+        val viewContext = view.context
+        spanCount = GridSizing.compute(
+            viewContext,
+            GridSizing.estimateAvailableWidthPx(viewContext),
+            UiUtils.gridLabelsVisible(viewContext)
+        ).spanCount
+
         recycler = view.findViewById(R.id.grid_recycler)
-        recycler.layoutManager = GridLayoutManager(requireContext(), spanCount)
+        navigator = GridNavigator(
+            recycler = recycler,
+            spanCount = { spanCount },
+            itemCount = { gridAdapter.itemCount }
+        )
+
+        val manager = FocusGridLayoutManager(requireContext(), spanCount)
+        manager.onChildFocused = { child -> navigator.ensureChildVisible(child) }
+        recycler.layoutManager = manager
+
+        recycler.metricsProvider = { widthPx ->
+            GridSizing.compute(viewContext, widthPx, UiUtils.gridLabelsVisible(viewContext))
+        }
+        recycler.onMetricsChanged = { metrics ->
+            spanCount = metrics.spanCount
+            gridAdapter.setMetrics(metrics)
+        }
+        recycler.onDatasetChanging = { navigator.rememberFocus() }
+        recycler.onAfterLayout = { navigator.onLayoutCompleted() }
         recycler.adapter = gridAdapter
+        navigator.attach()
 
         touchHelper = ItemTouchHelper(DragCallback())
         touchHelper.attachToRecyclerView(recycler)
 
         observeData()
+
+        // Preferência de rótulos mudou → remede na próxima passagem (sem flicker).
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                SettingsRepository.settings.collect { recycler.requestMetricsUpdate() }
+            }
+        }
+    }
+
+    override fun resetScrollToTop() {
+        if (!::recycler.isInitialized) return
+        navigator.clearMemory()
+        recycler.stopScroll()
+        (recycler.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(0, 0)
     }
 
     override fun onDestroyView() {
         cancelPendingLongPress()
-        popup?.dismiss()
+        if (::navigator.isInitialized) navigator.detach()
+        if (::recycler.isInitialized) recycler.clearHooks()
+        popup?.dismissImmediately()
         popup = null
         moveHint?.dismiss()
         moveHint = null
@@ -113,17 +171,36 @@ abstract class BaseGridFragment : Fragment() {
      */
     private fun showPopup(item: GridItem, anchor: View, byKey: Boolean, confirmKeyHeld: Boolean) {
         cancelPendingLongPress()
-        val entries = listOf(
-            ItemMenuPopup.Entry(ItemMenuPopup.ACTION_OPEN, R.drawable.ic_play, getString(R.string.menu_open)),
-            ItemMenuPopup.Entry(ItemMenuPopup.ACTION_MOVE, R.drawable.ic_move, getString(R.string.menu_move)),
-            ItemMenuPopup.Entry(ItemMenuPopup.ACTION_REMOVE, R.drawable.ic_delete, getString(R.string.menu_remove))
-        )
+
+        val entries = buildList {
+            add(
+                ItemMenuPopup.Entry(
+                    ItemMenuPopup.ACTION_OPEN, R.drawable.ic_play, getString(R.string.menu_open)
+                )
+            )
+            add(
+                ItemMenuPopup.Entry(
+                    ItemMenuPopup.ACTION_MOVE, R.drawable.ic_move, getString(R.string.menu_move)
+                )
+            )
+            // Jogos detectados automaticamente são protegidos: a opção nem aparece.
+            if (canRemoveItem(item)) {
+                add(
+                    ItemMenuPopup.Entry(
+                        ItemMenuPopup.ACTION_REMOVE,
+                        R.drawable.ic_delete,
+                        getString(R.string.menu_remove)
+                    )
+                )
+            }
+        }
+
         popup = ItemMenuPopup(anchor, entries, requireRelease = confirmKeyHeld) { entry ->
             popup = null
             when (entry.id) {
                 ItemMenuPopup.ACTION_OPEN -> openItem(item)
                 ItemMenuPopup.ACTION_MOVE -> startReorder(item, byKey)
-                ItemMenuPopup.ACTION_REMOVE -> removeItem(item)
+                ItemMenuPopup.ACTION_REMOVE -> if (canRemoveItem(item)) removeItem(item)
             }
         }
         popup?.show()
@@ -154,6 +231,7 @@ abstract class BaseGridFragment : Fragment() {
         moveHint?.dismiss()
         moveHint = null
         pendingItems = null
+
         if (cancel) {
             val snapshot = moveSnapshot ?: emptyList()
             val snapSet = snapshot.toHashSet()
@@ -170,12 +248,8 @@ abstract class BaseGridFragment : Fragment() {
     }
 
     private fun focusItem(key: String) {
-        recycler.post {
-            val pos = gridAdapter.indexOfKey(key)
-            if (pos >= 0) {
-                recycler.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
-            }
-        }
+        val position = gridAdapter.indexOfKey(key)
+        if (position >= 0) navigator.focusPosition(position)
     }
 
     private fun handleMoveKey(keyCode: Int, event: KeyEvent): Boolean {
@@ -197,15 +271,19 @@ abstract class BaseGridFragment : Fragment() {
                         if (to != from) {
                             gridAdapter.moveItem(from, to)
                             focusItem(key)
+                        } else {
+                            navigator.focusPosition(from)
                         }
                     }
                 }
                 return true
             }
+
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                 if (event.action == KeyEvent.ACTION_UP) finishMoveMode(cancel = false)
                 return true
             }
+
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> {
                 if (event.action == KeyEvent.ACTION_UP) finishMoveMode(cancel = true)
                 return true
@@ -214,12 +292,41 @@ abstract class BaseGridFragment : Fragment() {
         return false
     }
 
-    // ---- Teclas nos itens (long-press por controle) ----
+    // ---- Teclas nos itens ----
+
+    private fun positionOf(view: View): Int =
+        recycler.findContainingViewHolder(view)?.bindingAdapterPosition ?: RecyclerView.NO_POSITION
 
     private fun onItemKey(item: GridItem, view: View, keyCode: Int, event: KeyEvent): Boolean {
-        if (item.isAdd) return false
+        // 1) Direcionais: sempre pelo navegador (scroll acompanha a seleção).
+        val direction = GridNavigator.directionOf(keyCode)
+        if (direction != 0) {
+            if (movingKey != null) {
+                return movingKey == item.key && handleMoveKey(keyCode, event)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val position = positionOf(view)
+                if (position != RecyclerView.NO_POSITION) {
+                    return navigator.moveFocus(position, direction)
+                }
+                return false
+            }
+            return true
+        }
+
+        // 2) Botão "Adicionar": A/Enter abre o seletor.
+        if (item.isAdd) {
+            if (GridNavigator.isConfirmKey(keyCode)) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) view.performClick()
+                return true
+            }
+            return false
+        }
+
         if (movingKey == item.key) return handleMoveKey(keyCode, event)
         if (movingKey != null) return false
+
+        // 3) Long-press por controle abre o popup.
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                 when (event.action) {
@@ -240,6 +347,7 @@ abstract class BaseGridFragment : Fragment() {
                         }
                         return true
                     }
+
                     KeyEvent.ACTION_UP -> {
                         view.isPressed = false
                         val fired = longPressFired
@@ -250,6 +358,7 @@ abstract class BaseGridFragment : Fragment() {
                 }
                 return true
             }
+
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_SELECT -> {
                 if (event.action == KeyEvent.ACTION_UP) {
                     showPopup(item, view, byKey = true, confirmKeyHeld = false)

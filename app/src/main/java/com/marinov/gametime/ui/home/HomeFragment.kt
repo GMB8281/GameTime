@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.android.material.snackbar.Snackbar
 import com.marinov.gametime.R
 import com.marinov.gametime.logic.apps.AppScanner
 import com.marinov.gametime.logic.apps.GameRepository
@@ -29,6 +28,9 @@ class HomeFragment : BaseGridFragment() {
         }
     }
 
+    /** Jogos autodetectados (appCategory=game) são protegidos: sem "Remover" no popup. */
+    override fun canRemoveItem(item: GridItem): Boolean = GameRepository.isRemovable(item.key)
+
     override fun openItem(item: GridItem) {
         if (!AppScanner.launchApp(requireContext(), item.key)) {
             UiUtils.toast(requireContext(), getString(R.string.launch_error_format, item.title))
@@ -38,9 +40,7 @@ class HomeFragment : BaseGridFragment() {
     override fun removeItem(item: GridItem) {
         // O repositório também recusa jogos protegidos (dupla proteção).
         if (!GameRepository.removeGame(item.key)) return
-        Snackbar.make(requireView(), getString(R.string.removed_format, item.title), Snackbar.LENGTH_LONG)
-            .setAction(R.string.undo) { GameRepository.addManualGame(item.key) }
-            .show()
+        UiUtils.toast(requireContext(), getString(R.string.removed_format, item.title))
     }
 
     override fun startAddFlow() {

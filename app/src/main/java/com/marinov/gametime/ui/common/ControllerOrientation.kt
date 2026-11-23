@@ -7,29 +7,49 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.settings.SettingsRepository
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Com o controle conectado, força a tela na horizontal — mesmo com a rotação automática
- * do aparelho travada (SENSOR_LANDSCAPE ignora o bloqueio de rotação do usuário e permite
- * os dois sentidos da horizontal). Ao desconectar, volta ao comportamento normal do sistema.
+ * Rotação do PRÓPRIO GameTime (Configurações → Rotação → "GameTime na horizontal").
+ * Com a opção ligada e o controle conectado, força a horizontal mesmo com a rotação automática
+ * do aparelho travada (SENSOR_LANDSCAPE ignora o bloqueio do usuário e aceita os dois sentidos).
+ * A trava do sistema inteiro é outra opção, feita por SystemRotation.
  *
- * Chamar em onCreate() de cada Activity do app.
+ * Receita anti-"flash" nas telas secundárias:
+ *  1) android:screenOrientation="behind" no manifest;
+ *  2) [applyControllerOrientationEarly] ANTES de super.onCreate();
+ *  3) [bindControllerOrientation] depois de super.onCreate() para seguir o estado ao vivo.
  */
+fun Activity.applyControllerOrientationEarly() {
+    try {
+        applyControllerOrientation(
+            ControllerState.connected.value &&
+                    SettingsRepository.settings.value.forceLandscapeApp
+        )
+    } catch (_: Exception) {
+        // Nunca impedir a criação da Activity por causa da orientação.
+    }
+}
+
+/** Chamar em onCreate() de cada Activity do app, logo após super.onCreate(). */
 fun AppCompatActivity.bindControllerOrientation() {
-    // Aplica já o estado atual, antes do primeiro frame, para evitar um "pulo" de orientação.
-    applyControllerOrientation(ControllerState.connected.value)
+    applyControllerOrientationEarly()
     lifecycleScope.launch {
         repeatOnLifecycle(Lifecycle.State.STARTED) {
-            ControllerState.connected.collect { connected ->
-                applyControllerOrientation(connected)
-            }
+            combine(
+                ControllerState.connected,
+                SettingsRepository.settings
+            ) { connected, settings ->
+                connected && settings.forceLandscapeApp
+            }.collect { force -> applyControllerOrientation(force) }
         }
     }
 }
 
-private fun Activity.applyControllerOrientation(connected: Boolean) {
-    val target = if (connected) {
+private fun Activity.applyControllerOrientation(forceLandscape: Boolean) {
+    val target = if (forceLandscape) {
         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     } else {
         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

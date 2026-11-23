@@ -2,9 +2,12 @@ package com.marinov.gametime.logic.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.marinov.gametime.logic.display.ScreenBrightness
+import com.marinov.gametime.logic.power.PowerMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 enum class ConnectAction { OPEN_APP, NONE }
 enum class DisconnectAction { CLOSE_GAMES, NONE }
@@ -13,10 +16,22 @@ data class ControllerSettings(
     val controllerMac: String? = null,
     val controllerName: String? = null,
     val onConnect: ConnectAction = ConnectAction.OPEN_APP,
-    val onDisconnect: DisconnectAction = DisconnectAction.CLOSE_GAMES
+    val onDisconnect: DisconnectAction = DisconnectAction.CLOSE_GAMES,
+    /** Interface: mostrar o nome dos apps abaixo dos ícones quando a tela está na horizontal. */
+    val showLabelsInLandscape: Boolean = true,
+    /** Rotação: girar o próprio GameTime para a horizontal com o controle conectado (padrão ON). */
+    val forceLandscapeApp: Boolean = true,
+    /** Rotação: travar o dispositivo inteiro na horizontal com o controle conectado (padrão ON). */
+    val forceLandscapeSystem: Boolean = true,
+    /** Modos de energia (perfis do SmartPack) aplicados nos eventos do controle. */
+    val powerModeOnConnect: PowerMode? = null,
+    val powerModeOnDisconnect: PowerMode? = null,
+    /** Brilho da tela nos eventos do controle (null = não alterar). */
+    val brightnessOnConnect: ScreenBrightness? = null,
+    val brightnessOnDisconnect: ScreenBrightness? = null
 )
 
-/** Preferências do app (controle escolhido, ações e flags de onboarding). */
+/** Preferências do app (controle, ações, interface, rotação, energia, brilho e onboarding). */
 object SettingsRepository {
 
     private const val PREFS = "gametime_settings"
@@ -25,6 +40,13 @@ object SettingsRepository {
     private const val KEY_ON_CONNECT = "on_connect"
     private const val KEY_ON_DISCONNECT = "on_disconnect"
     private const val KEY_ROOT_ASKED = "root_asked"
+    private const val KEY_LABELS_LANDSCAPE = "labels_in_landscape"
+    private const val KEY_FORCE_LANDSCAPE_APP = "force_landscape_app"
+    private const val KEY_FORCE_LANDSCAPE_SYSTEM = "force_landscape_system"
+    private const val KEY_POWER_CONNECT = "power_mode_connect"
+    private const val KEY_POWER_DISCONNECT = "power_mode_disconnect"
+    private const val KEY_BRIGHTNESS_CONNECT = "brightness_connect"
+    private const val KEY_BRIGHTNESS_DISCONNECT = "brightness_disconnect"
 
     @Volatile private var initialized = false
     private lateinit var prefs: SharedPreferences
@@ -45,7 +67,14 @@ object SettingsRepository {
                 }.getOrDefault(ConnectAction.OPEN_APP),
                 onDisconnect = runCatching {
                     DisconnectAction.valueOf(prefs.getString(KEY_ON_DISCONNECT, null) ?: "")
-                }.getOrDefault(DisconnectAction.CLOSE_GAMES)
+                }.getOrDefault(DisconnectAction.CLOSE_GAMES),
+                showLabelsInLandscape = prefs.getBoolean(KEY_LABELS_LANDSCAPE, true),
+                forceLandscapeApp = prefs.getBoolean(KEY_FORCE_LANDSCAPE_APP, true),
+                forceLandscapeSystem = prefs.getBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, true),
+                powerModeOnConnect = readPowerMode(KEY_POWER_CONNECT),
+                powerModeOnDisconnect = readPowerMode(KEY_POWER_DISCONNECT),
+                brightnessOnConnect = readBrightness(KEY_BRIGHTNESS_CONNECT),
+                brightnessOnDisconnect = readBrightness(KEY_BRIGHTNESS_DISCONNECT)
             )
             initialized = true
         }
@@ -57,6 +86,24 @@ object SettingsRepository {
     fun setOnConnect(action: ConnectAction) = update { it.copy(onConnect = action) }
 
     fun setOnDisconnect(action: DisconnectAction) = update { it.copy(onDisconnect = action) }
+
+    fun setShowLabelsInLandscape(show: Boolean) =
+        update { it.copy(showLabelsInLandscape = show) }
+
+    fun setForceLandscapeApp(enabled: Boolean) = update { it.copy(forceLandscapeApp = enabled) }
+
+    fun setForceLandscapeSystem(enabled: Boolean) =
+        update { it.copy(forceLandscapeSystem = enabled) }
+
+    fun setPowerModeOnConnect(mode: PowerMode?) = update { it.copy(powerModeOnConnect = mode) }
+
+    fun setPowerModeOnDisconnect(mode: PowerMode?) = update { it.copy(powerModeOnDisconnect = mode) }
+
+    fun setBrightnessOnConnect(value: ScreenBrightness?) =
+        update { it.copy(brightnessOnConnect = value) }
+
+    fun setBrightnessOnDisconnect(value: ScreenBrightness?) =
+        update { it.copy(brightnessOnDisconnect = value) }
 
     var rootAsked: Boolean
         get() = prefs.getBoolean(KEY_ROOT_ASKED, false)
@@ -70,6 +117,65 @@ object SettingsRepository {
             .putString(KEY_NAME, new.controllerName)
             .putString(KEY_ON_CONNECT, new.onConnect.name)
             .putString(KEY_ON_DISCONNECT, new.onDisconnect.name)
+            .putBoolean(KEY_LABELS_LANDSCAPE, new.showLabelsInLandscape)
+            .putBoolean(KEY_FORCE_LANDSCAPE_APP, new.forceLandscapeApp)
+            .putBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, new.forceLandscapeSystem)
+            .putString(KEY_POWER_CONNECT, writePowerMode(new.powerModeOnConnect))
+            .putString(KEY_POWER_DISCONNECT, writePowerMode(new.powerModeOnDisconnect))
+            .putString(KEY_BRIGHTNESS_CONNECT, writeBrightness(new.brightnessOnConnect))
+            .putString(KEY_BRIGHTNESS_DISCONNECT, writeBrightness(new.brightnessOnDisconnect))
             .apply()
+    }
+
+    // ---- Modos de energia (JSON em SharedPreferences) ----
+
+    private fun readPowerMode(key: String): PowerMode? {
+        val raw = prefs.getString(key, null)
+        if (raw.isNullOrEmpty()) return null
+        return try {
+            val obj = JSONObject(raw)
+            val message = obj.optString("message")
+            if (message.isEmpty()) null
+            else PowerMode(
+                blurb = obj.optString("blurb"),
+                message = message,
+                versionCode = obj.optInt("version", 1)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writePowerMode(mode: PowerMode?): String? {
+        if (mode == null) return null
+        return JSONObject()
+            .put("blurb", mode.blurb)
+            .put("message", mode.message)
+            .put("version", mode.versionCode)
+            .toString()
+    }
+
+    // ---- Brilho (JSON em SharedPreferences) ----
+
+    private fun readBrightness(key: String): ScreenBrightness? {
+        val raw = prefs.getString(key, null)
+        if (raw.isNullOrEmpty()) return null
+        return try {
+            val obj = JSONObject(raw)
+            ScreenBrightness(
+                auto = obj.optBoolean("auto", false),
+                levelPercent = obj.optInt("level", 70).coerceIn(1, 100)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeBrightness(value: ScreenBrightness?): String? {
+        if (value == null) return null
+        return JSONObject()
+            .put("auto", value.auto)
+            .put("level", value.levelPercent)
+            .toString()
     }
 }

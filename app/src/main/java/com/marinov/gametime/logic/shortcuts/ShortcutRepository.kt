@@ -152,6 +152,26 @@ object ShortcutRepository {
         return result.values.sortedWith(compareBy(collator) { "${it.appLabel} ${it.label}" })
     }
 
+    /**
+     * Opções do seletor sem o que já está salvo: some o atalho com a mesma chave ou com a
+     * mesma Intent de destino. Configuradores continuam aparecendo (geram atalhos diferentes).
+     * Rodar em IO.
+     */
+    suspend fun availableShortcutsForPicker(context: Context): List<ShortcutOption> {
+        init(context)
+        val (savedKeys, savedIntents) = mutex.withLock {
+            val entries = readEntries()
+            entries.mapTo(HashSet()) { it.key } to entries.mapTo(HashSet()) { it.intentUri }
+        }
+        return availableShortcuts(context).filter { option ->
+            when (option) {
+                is ShortcutOption.Ready ->
+                    option.entry.key !in savedKeys && option.entry.intentUri !in savedIntents
+                is ShortcutOption.Configurable -> option.key !in savedKeys
+            }
+        }
+    }
+
     private fun isAllowedApp(app: ApplicationInfo): Boolean =
         INCLUDE_SYSTEM_APPS || AppScanner.isUserApp(app)
 
@@ -545,7 +565,6 @@ object ShortcutRepository {
                 val pkg = obj.optString("pkg")
                 if (pkg.isEmpty()) return@mapNotNull null
                 val legacyActivity = obj.optString("activity")
-
                 // Entradas antigas (só pkg + atividade) viram uma Intent explícita equivalente.
                 val intentUri = obj.optString("intent").ifEmpty {
                     if (legacyActivity.isEmpty()) return@mapNotNull null

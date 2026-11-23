@@ -5,14 +5,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
@@ -42,14 +39,21 @@
             </intent-filter>
         </activity>
 
+        <!--
+            screenOrientation="behind": a activity nasce na MESMA orientação da MainActivity
+            (horizontal quando o controle está conectado). Sem isso o sistema cria a janela em
+            retrato e o pedido de orientação feito em onCreate() causa um giro visível.
+        -->
         <activity
             android:name=".ui.picker.AppPickerActivity"
             android:exported="false"
+            android:screenOrientation="behind"
             android:parentActivityName=".ui.MainActivity" />
 
         <activity
             android:name=".ui.picker.ShortcutPickerActivity"
             android:exported="false"
+            android:screenOrientation="behind"
             android:parentActivityName=".ui.MainActivity" />
 
         <service

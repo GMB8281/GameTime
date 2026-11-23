@@ -3,13 +3,17 @@ package com.marinov.gametime.ui.common
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
+import android.text.TextPaint
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.updatePadding
 import androidx.core.widget.ImageViewCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -52,8 +56,32 @@ class AppGridAdapter(
     private var palette: Palette? = null
     private var fallbackIcon: Drawable.ConstantState? = null
 
+    /** Medidas da célula (ícone, rótulo, paddings) — nada é cortado. */
+    private var metrics: GridMetrics? = null
+
+    /** true depois do 1º bind: antes disso não há view alguma para invalidar. */
+    private var hasBoundAny = false
+
+    // Pintura real do TextView, capturada no 1º ViewHolder (typeface/letterSpacing corretos).
+    private var labelPaint: TextPaint? = null
+    private var labelSpacingExtra = 0f
+    private var labelSpacingMultiplier = 1f
+    private var labelIncludePad = true
+    private var labelTextSizePx = 0f
+
     var movingKey: String? = null
         private set
+
+    /**
+     * Aplica novas medidas. Chamado pelo GridRecyclerView ANTES de super.onMeasure(),
+     * então no primeiro passe nada é invalidado: os itens já nascem no tamanho certo.
+     */
+    fun setMetrics(value: GridMetrics) {
+        if (value == metrics) return
+        metrics = value
+        labelTextSizePx = computeLabelTextSize()
+        if (hasBoundAny) notifyDataSetChanged()
+    }
 
     /** Atualização incremental (DiffUtil): só os itens alterados são rebindados. */
     fun submit(newItems: List<GridItem>) {
@@ -72,7 +100,15 @@ class AppGridAdapter(
         })
         items.clear()
         items.addAll(newItems)
-        diff.dispatchUpdatesTo(this)
+
+        // Um nome novo e comprido pode exigir corpo menor para TODOS os rótulos.
+        val newSize = computeLabelTextSize()
+        if (newSize != labelTextSizePx) {
+            labelTextSizePx = newSize
+            notifyDataSetChanged()
+        } else {
+            diff.dispatchUpdatesTo(this)
+        }
     }
 
     fun currentItems(): List<GridItem> = items.toList()
@@ -109,6 +145,7 @@ class AppGridAdapter(
 
     inner class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val card: SquareCardView = itemView as SquareCardView
+        val content: LinearLayout = itemView.findViewById(R.id.grid_content)
         val icon: ImageView = itemView.findViewById(R.id.grid_icon)
         val label: TextView = itemView.findViewById(R.id.grid_label)
 
@@ -118,6 +155,7 @@ class AppGridAdapter(
         var boundIcon: Drawable? = null
         var boundIsAdd = false
         var boundElevated = false
+        var boundMetrics: GridMetrics? = null
 
         init {
             // Listeners criados uma vez por view; o item é lido da posição atual.
@@ -141,24 +179,65 @@ class AppGridAdapter(
         if (palette == null) palette = Palette(parent.context)
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_grid_app, parent, false)
-        return ViewHolder(view)
+        val holder = ViewHolder(view)
+        if (labelPaint == null) {
+            // 1º holder: ainda não há nada bindado, então podemos calcular sem notificar.
+            labelPaint = TextPaint(holder.label.paint)
+            labelSpacingExtra = holder.label.lineSpacingExtra
+            labelSpacingMultiplier = holder.label.lineSpacingMultiplier
+            labelIncludePad = holder.label.includeFontPadding
+            labelTextSizePx = computeLabelTextSize()
+        }
+        return holder
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
         val colors = palette ?: Palette(holder.itemView.context).also { palette = it }
+        hasBoundAny = true
 
-        // Parte pesada (texto, ícone, cores) só quando o conteúdo exibido realmente mudou.
+        // ---- Geometria (só quando as medidas mudam) ----
+        val m = metrics
+        if (m != null && holder.boundMetrics != m) {
+            holder.boundMetrics = m
+            holder.content.updatePadding(m.contentPaddingPx)
+
+            (holder.icon.layoutParams as LinearLayout.LayoutParams).let { lp ->
+                lp.width = m.iconSizePx
+                lp.height = m.iconSizePx
+                holder.icon.layoutParams = lp
+            }
+            (holder.label.layoutParams as LinearLayout.LayoutParams).let { lp ->
+                lp.width = LinearLayout.LayoutParams.MATCH_PARENT
+                lp.height = if (m.showLabels) m.labelHeightPx else 0
+                lp.topMargin = if (m.showLabels) m.gapPx else 0
+                holder.label.layoutParams = lp
+            }
+        }
+
+        val showLabels = m?.showLabels ?: true
+        val visibility = if (showLabels) View.VISIBLE else View.GONE
+        if (holder.label.visibility != visibility) holder.label.visibility = visibility
+        holder.card.contentDescription = if (showLabels) null else item.title
+
+        if (showLabels && labelTextSizePx > 0f && holder.label.textSize != labelTextSizePx) {
+            holder.label.setTextSize(TypedValue.COMPLEX_UNIT_PX, labelTextSizePx)
+        }
+
+        // ---- Conteúdo (só quando muda) ----
         val contentChanged = !holder.hasBound ||
                 holder.boundTitle != item.title ||
                 holder.boundIcon !== item.icon ||
                 holder.boundIsAdd != item.isAdd
+
         if (contentChanged) {
             val styleChanged = !holder.hasBound || holder.boundIsAdd != item.isAdd
+
             holder.hasBound = true
             holder.boundTitle = item.title
             holder.boundIcon = item.icon
             holder.boundIsAdd = item.isAdd
+
             holder.label.text = item.title
             holder.icon.setImageDrawable(iconFor(holder, item))
 
@@ -171,6 +250,7 @@ class AppGridAdapter(
                     holder.label.setTextColor(colors.itemForeground)
                 }
             }
+
             ImageViewCompat.setImageTintList(
                 holder.icon,
                 when {
@@ -187,6 +267,20 @@ class AppGridAdapter(
             holder.boundElevated = elevated
             holder.card.cardElevation = if (elevated) colors.movingElevation else 0f
         }
+    }
+
+    private fun computeLabelTextSize(): Float {
+        val m = metrics ?: return labelTextSizePx
+        if (!m.showLabels) return 0f
+        val paint = labelPaint ?: return labelTextSizePx
+        return GridSizing.fitLabelTextSize(
+            paint = paint,
+            titles = items.map { it.title },
+            metrics = m,
+            lineSpacingExtra = labelSpacingExtra,
+            lineSpacingMultiplier = labelSpacingMultiplier,
+            includeFontPadding = labelIncludePad
+        )
     }
 
     private fun iconFor(holder: ViewHolder, item: GridItem): Drawable? {

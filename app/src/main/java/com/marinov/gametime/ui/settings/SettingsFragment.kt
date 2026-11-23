@@ -1,6 +1,6 @@
 package com.marinov.gametime.ui.settings
 
-import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -10,26 +10,62 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
 import com.marinov.gametime.R
 import com.marinov.gametime.logic.bluetooth.BluetoothUtils
 import com.marinov.gametime.logic.bluetooth.ControllerService
+import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.display.BrightnessController
+import com.marinov.gametime.logic.display.ScreenBrightness
+import com.marinov.gametime.logic.display.SystemRotation
+import com.marinov.gametime.logic.power.PowerMode
+import com.marinov.gametime.logic.power.SmartPack
+import com.marinov.gametime.logic.root.RootShell
 import com.marinov.gametime.logic.settings.ConnectAction
 import com.marinov.gametime.logic.settings.ControllerSettings
 import com.marinov.gametime.logic.settings.DisconnectAction
 import com.marinov.gametime.logic.settings.SettingsRepository
+import com.marinov.gametime.ui.common.ScrollResettable
 import com.marinov.gametime.ui.common.UiUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class SettingsFragment : Fragment() {
+class SettingsFragment : Fragment(), ScrollResettable {
 
+    private enum class PowerSlot { CONNECT, DISCONNECT }
+    private enum class BrightnessSlot { CONNECT, DISCONNECT }
+
+    companion object {
+        private const val STATE_POWER_SLOT = "pending_power_slot"
+        private const val STATE_BRIGHTNESS_SLOT = "pending_brightness_slot"
+        private const val STATE_ROTATION_PENDING = "pending_rotation_enable"
+    }
+
+    private var scrollView: NestedScrollView? = null
     private var controllerSummary: TextView? = null
     private var connectSummary: TextView? = null
     private var disconnectSummary: TextView? = null
+    private var labelsSwitch: MaterialSwitch? = null
+    private var rotationAppSwitch: MaterialSwitch? = null
+    private var rotationSystemSwitch: MaterialSwitch? = null
+    private var brightnessConnectSummary: TextView? = null
+    private var brightnessDisconnectSummary: TextView? = null
+    private var powerSection: View? = null
+    private var powerConnectSummary: TextView? = null
+    private var powerDisconnectSummary: TextView? = null
+
+    private var pendingPowerSlot: PowerSlot? = null
+    private var pendingBrightnessSlot: BrightnessSlot? = null
+    private var pendingRotationEnable = false
 
     private val bluetoothPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -43,18 +79,94 @@ class SettingsFragment : Fragment() {
             else UiUtils.toast(requireContext(), getString(R.string.bluetooth_still_disabled))
         }
 
+    /** "Modificar configurações do sistema" (WRITE_SETTINGS): brilho e rotação do sistema. */
+    private val writeSettingsLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val slot = pendingBrightnessSlot
+            val rotation = pendingRotationEnable
+            clearPendingWrite()
+            if (!isAdded) return@registerForActivityResult
+
+            val granted = SystemRotation.canWrite(requireContext())
+            when {
+                slot != null -> {
+                    if (granted) showBrightnessDialog(slot)
+                    else UiUtils.toast(requireContext(), getString(R.string.write_settings_denied))
+                }
+
+                rotation -> {
+                    if (granted) enableSystemRotation()
+                    else {
+                        rotationSystemSwitch?.isChecked = false
+                        UiUtils.toast(requireContext(), getString(R.string.write_settings_denied))
+                    }
+                }
+            }
+        }
+
+    /** Seletor de perfis do SmartPack (EDIT_SETTING do protocolo Tasker/Locale). */
+    private val powerModePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val slot = pendingPowerSlot
+            pendingPowerSlot = null
+            if (result.resultCode != Activity.RESULT_OK || slot == null) return@registerForActivityResult
+
+            val data = result.data
+            val mode = data?.let { SmartPack.parseResult(it) }
+            if (mode == null) {
+                UiUtils.toast(requireContext(), getString(R.string.power_mode_invalid))
+                return@registerForActivityResult
+            }
+            setPowerMode(slot, mode)
+            UiUtils.toast(requireContext(), getString(R.string.power_mode_saved_format, mode.displayName))
+        }
+
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View = inflater.inflate(R.layout.fragment_settings, container, false)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        pendingPowerSlot = savedInstanceState?.getString(STATE_POWER_SLOT)?.let {
+            runCatching { PowerSlot.valueOf(it) }.getOrNull()
+        }
+        pendingBrightnessSlot = savedInstanceState?.getString(STATE_BRIGHTNESS_SLOT)?.let {
+            runCatching { BrightnessSlot.valueOf(it) }.getOrNull()
+        }
+        pendingRotationEnable = savedInstanceState?.getBoolean(STATE_ROTATION_PENDING) ?: false
+
+        scrollView = view as? NestedScrollView
         controllerSummary = view.findViewById(R.id.setting_controller_summary)
         connectSummary = view.findViewById(R.id.setting_on_connect_summary)
         disconnectSummary = view.findViewById(R.id.setting_on_disconnect_summary)
+        labelsSwitch = view.findViewById(R.id.setting_labels_landscape_switch)
+        rotationAppSwitch = view.findViewById(R.id.setting_rotation_app_switch)
+        rotationSystemSwitch = view.findViewById(R.id.setting_rotation_system_switch)
+        brightnessConnectSummary = view.findViewById(R.id.setting_brightness_connect_summary)
+        brightnessDisconnectSummary = view.findViewById(R.id.setting_brightness_disconnect_summary)
+        powerSection = view.findViewById(R.id.power_modes_section)
+        powerConnectSummary = view.findViewById(R.id.setting_power_connect_summary)
+        powerDisconnectSummary = view.findViewById(R.id.setting_power_disconnect_summary)
 
         view.findViewById<View>(R.id.setting_controller).setOnClickListener { onControllerClicked() }
         view.findViewById<View>(R.id.setting_on_connect).setOnClickListener { onConnectClicked() }
         view.findViewById<View>(R.id.setting_on_disconnect).setOnClickListener { onDisconnectClicked() }
+        view.findViewById<View>(R.id.setting_labels_landscape).setOnClickListener { onLabelsClicked() }
+        view.findViewById<View>(R.id.setting_rotation_app).setOnClickListener { onAppRotationClicked() }
+        view.findViewById<View>(R.id.setting_rotation_system).setOnClickListener { onSystemRotationClicked() }
+        view.findViewById<View>(R.id.setting_brightness_connect).setOnClickListener {
+            onBrightnessClicked(BrightnessSlot.CONNECT)
+        }
+        view.findViewById<View>(R.id.setting_brightness_disconnect).setOnClickListener {
+            onBrightnessClicked(BrightnessSlot.DISCONNECT)
+        }
+        view.findViewById<View>(R.id.setting_power_connect).setOnClickListener {
+            onPowerModeClicked(PowerSlot.CONNECT)
+        }
+        view.findViewById<View>(R.id.setting_power_disconnect).setOnClickListener {
+            onPowerModeClicked(PowerSlot.DISCONNECT)
+        }
+
+        refreshPowerSection()
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -63,16 +175,48 @@ class SettingsFragment : Fragment() {
         }
     }
 
+    override fun resetScrollToTop() {
+        val scroll = scrollView ?: return
+        scroll.post { scroll.scrollTo(0, 0) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPowerSection()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden) refreshPowerSection()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingPowerSlot?.let { outState.putString(STATE_POWER_SLOT, it.name) }
+        pendingBrightnessSlot?.let { outState.putString(STATE_BRIGHTNESS_SLOT, it.name) }
+        outState.putBoolean(STATE_ROTATION_PENDING, pendingRotationEnable)
+    }
+
     override fun onDestroyView() {
+        scrollView = null
         controllerSummary = null
         connectSummary = null
         disconnectSummary = null
+        labelsSwitch = null
+        rotationAppSwitch = null
+        rotationSystemSwitch = null
+        brightnessConnectSummary = null
+        brightnessDisconnectSummary = null
+        powerSection = null
+        powerConnectSummary = null
+        powerDisconnectSummary = null
         super.onDestroyView()
     }
 
     private fun render(settings: ControllerSettings) {
         controllerSummary?.text = settings.controllerName
             ?: getString(R.string.setting_controller_none)
+
         connectSummary?.setText(
             when (settings.onConnect) {
                 ConnectAction.OPEN_APP -> R.string.action_open_app
@@ -85,13 +229,25 @@ class SettingsFragment : Fragment() {
                 DisconnectAction.NONE -> R.string.action_none
             }
         )
+
+        labelsSwitch?.isChecked = settings.showLabelsInLandscape
+        rotationAppSwitch?.isChecked = settings.forceLandscapeApp
+        rotationSystemSwitch?.isChecked = settings.forceLandscapeSystem
+
+        brightnessConnectSummary?.text = brightnessSummary(settings.brightnessOnConnect)
+        brightnessDisconnectSummary?.text = brightnessSummary(settings.brightnessOnDisconnect)
+
+        powerConnectSummary?.text = settings.powerModeOnConnect?.displayName
+            ?: getString(R.string.power_mode_none_summary)
+        powerDisconnectSummary?.text = settings.powerModeOnDisconnect?.displayName
+            ?: getString(R.string.power_mode_none_summary)
     }
 
     // ---- Controle ----
 
     private fun onControllerClicked() {
         if (Build.VERSION.SDK_INT >= 31 && !BluetoothUtils.hasConnectPermission(requireContext())) {
-            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
             return
         }
         chooseController()
@@ -135,8 +291,10 @@ class SettingsFragment : Fragment() {
                 .show()
             return
         }
+
         val items = arrayOf(getString(R.string.controller_none_option)) +
                 devices.map { "${it.name}\n${it.mac}" }.toTypedArray()
+
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.setting_controller_title)
             .setItems(items) { _, which ->
@@ -157,6 +315,7 @@ class SettingsFragment : Fragment() {
         val context = requireContext()
         val options = resources.getStringArray(R.array.connect_actions)
         val checked = if (SettingsRepository.settings.value.onConnect == ConnectAction.OPEN_APP) 0 else 1
+
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.setting_on_connect_title)
             .setSingleChoiceItems(options, checked) { dialog, which ->
@@ -174,6 +333,7 @@ class SettingsFragment : Fragment() {
         val context = requireContext()
         val options = resources.getStringArray(R.array.disconnect_actions)
         val checked = if (SettingsRepository.settings.value.onDisconnect == DisconnectAction.CLOSE_GAMES) 0 else 1
+
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.setting_on_disconnect_title)
             .setSingleChoiceItems(options, checked) { dialog, which ->
@@ -185,5 +345,286 @@ class SettingsFragment : Fragment() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    // ---- Interface ----
+
+    private fun onLabelsClicked() {
+        val current = SettingsRepository.settings.value.showLabelsInLandscape
+        SettingsRepository.setShowLabelsInLandscape(!current)
+        labelsSwitch?.isChecked = !current
+    }
+
+    // ---- Rotação ----
+
+    /** Só o GameTime: nenhuma permissão é necessária. */
+    private fun onAppRotationClicked() {
+        val enabled = !SettingsRepository.settings.value.forceLandscapeApp
+        SettingsRepository.setForceLandscapeApp(enabled)
+        rotationAppSwitch?.isChecked = enabled
+    }
+
+    /** Sistema inteiro: precisa de WRITE_SETTINGS ou root. */
+    private fun onSystemRotationClicked() {
+        if (SettingsRepository.settings.value.forceLandscapeSystem) {
+            SettingsRepository.setForceLandscapeSystem(false)
+            rotationSystemSwitch?.isChecked = false
+            // Se estava travado agora, devolve a rotação imediatamente.
+            restoreSystemRotationNow()
+            return
+        }
+
+        val context = requireContext()
+        if (SystemRotation.canWrite(context)) {
+            enableSystemRotation()
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val rooted = withContext(Dispatchers.IO) { RootShell.isRootAvailable() }
+            if (!isAdded) return@launch
+            if (rooted) enableSystemRotation() else requestWriteSettingsForRotation()
+        }
+    }
+
+    private fun enableSystemRotation() {
+        SettingsRepository.setForceLandscapeSystem(true)
+        rotationSystemSwitch?.isChecked = true
+        if (!ControllerState.connected.value) return
+
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { SystemRotation.forceLandscape(appContext) }
+            if (isAdded && !ok) {
+                UiUtils.toast(requireContext(), getString(R.string.rotation_apply_failed))
+            }
+        }
+    }
+
+    private fun restoreSystemRotationNow() {
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { SystemRotation.restoreIfNeeded(appContext) }
+            if (isAdded && !ok) {
+                UiUtils.toast(requireContext(), getString(R.string.rotation_restore_failed))
+            }
+        }
+    }
+
+    // ---- Brilho da tela ----
+
+    private fun brightnessSummary(value: ScreenBrightness?): String = when {
+        value == null -> getString(R.string.brightness_summary_none)
+        value.auto -> getString(R.string.brightness_summary_auto)
+        else -> getString(R.string.brightness_summary_manual_format, value.levelPercent)
+    }
+
+    private fun brightnessTitle(slot: BrightnessSlot): Int = when (slot) {
+        BrightnessSlot.CONNECT -> R.string.setting_brightness_connect_title
+        BrightnessSlot.DISCONNECT -> R.string.setting_brightness_disconnect_title
+    }
+
+    private fun currentBrightness(slot: BrightnessSlot): ScreenBrightness? {
+        val settings = SettingsRepository.settings.value
+        return when (slot) {
+            BrightnessSlot.CONNECT -> settings.brightnessOnConnect
+            BrightnessSlot.DISCONNECT -> settings.brightnessOnDisconnect
+        }
+    }
+
+    private fun setBrightness(slot: BrightnessSlot, value: ScreenBrightness?) {
+        when (slot) {
+            BrightnessSlot.CONNECT -> SettingsRepository.setBrightnessOnConnect(value)
+            BrightnessSlot.DISCONNECT -> SettingsRepository.setBrightnessOnDisconnect(value)
+        }
+    }
+
+    private fun onBrightnessClicked(slot: BrightnessSlot) {
+        val context = requireContext()
+        if (BrightnessController.canWriteSettings(context)) {
+            showBrightnessDialog(slot)
+            return
+        }
+        // Sem WRITE_SETTINGS: com root dá para escrever direto (checagem em IO).
+        viewLifecycleOwner.lifecycleScope.launch {
+            val rooted = withContext(Dispatchers.IO) { RootShell.isRootAvailable() }
+            if (!isAdded) return@launch
+            if (rooted) showBrightnessDialog(slot) else requestWriteSettingsForBrightness(slot)
+        }
+    }
+
+    /** Pop-up com slider + caixa de seleção de brilho automático (slider bloqueado quando ativa). */
+    private fun showBrightnessDialog(slot: BrightnessSlot) {
+        val context = requireContext()
+        val content = layoutInflater.inflate(R.layout.dialog_brightness, null)
+        val autoCheck = content.findViewById<MaterialCheckBox>(R.id.brightness_auto)
+        val slider = content.findViewById<Slider>(R.id.brightness_slider)
+        val valueText = content.findViewById<TextView>(R.id.brightness_value)
+        val manualLabel = content.findViewById<TextView>(R.id.brightness_manual_label)
+
+        val current = currentBrightness(slot) ?: BrightnessController.readSystem(context)
+        autoCheck.isChecked = current.auto
+        slider.value = current.levelPercent.toFloat()
+            .coerceIn(slider.valueFrom, slider.valueTo)
+
+        fun sync() {
+            val auto = autoCheck.isChecked
+            slider.isEnabled = !auto
+            slider.alpha = if (auto) 0.38f else 1f
+            manualLabel.alpha = if (auto) 0.38f else 1f
+            valueText.alpha = if (auto) 0.6f else 1f
+            valueText.text = if (auto) {
+                getString(R.string.brightness_value_auto)
+            } else {
+                getString(R.string.brightness_value_format, slider.value.toInt())
+            }
+        }
+
+        autoCheck.setOnCheckedChangeListener { _, _ -> sync() }
+        slider.addOnChangeListener { _, _, _ -> sync() }
+        sync()
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle(brightnessTitle(slot))
+            .setView(content)
+            .setPositiveButton(R.string.save) { _, _ ->
+                setBrightness(
+                    slot,
+                    ScreenBrightness(auto = autoCheck.isChecked, levelPercent = slider.value.toInt())
+                )
+            }
+            .setNeutralButton(R.string.brightness_dont_change) { _, _ -> setBrightness(slot, null) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // ---- WRITE_SETTINGS (brilho / rotação do sistema) ----
+
+    private fun requestWriteSettingsForBrightness(slot: BrightnessSlot) {
+        pendingBrightnessSlot = slot
+        pendingRotationEnable = false
+        launchWriteSettings()
+    }
+
+    private fun requestWriteSettingsForRotation() {
+        pendingBrightnessSlot = null
+        pendingRotationEnable = true
+        launchWriteSettings()
+    }
+
+    private fun launchWriteSettings() {
+        val context = requireContext()
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.write_settings_title)
+            .setMessage(R.string.write_settings_message)
+            .setPositiveButton(R.string.write_settings_open) { _, _ ->
+                try {
+                    writeSettingsLauncher.launch(BrightnessController.writeSettingsIntent(context))
+                } catch (_: Exception) {
+                    clearPendingWrite()
+                    UiUtils.toast(context, getString(R.string.write_settings_denied))
+                }
+            }
+            .setNegativeButton(R.string.cancel) { _, _ -> clearPendingWrite() }
+            .setOnCancelListener { clearPendingWrite() }
+            .show()
+    }
+
+    private fun clearPendingWrite() {
+        pendingBrightnessSlot = null
+        pendingRotationEnable = false
+    }
+
+    // ---- Modos de energia (SmartPack) ----
+
+    /** A seção inteira some se o SmartPack não estiver instalado/habilitado. */
+    private fun refreshPowerSection() {
+        val section = powerSection ?: return
+        val available = SmartPack.isAvailable(requireContext())
+        section.visibility = if (available) View.VISIBLE else View.GONE
+    }
+
+    private fun currentMode(slot: PowerSlot): PowerMode? {
+        val settings = SettingsRepository.settings.value
+        return when (slot) {
+            PowerSlot.CONNECT -> settings.powerModeOnConnect
+            PowerSlot.DISCONNECT -> settings.powerModeOnDisconnect
+        }
+    }
+
+    private fun setPowerMode(slot: PowerSlot, mode: PowerMode?) {
+        when (slot) {
+            PowerSlot.CONNECT -> SettingsRepository.setPowerModeOnConnect(mode)
+            PowerSlot.DISCONNECT -> SettingsRepository.setPowerModeOnDisconnect(mode)
+        }
+    }
+
+    private fun powerSlotTitle(slot: PowerSlot): Int = when (slot) {
+        PowerSlot.CONNECT -> R.string.setting_power_connect_title
+        PowerSlot.DISCONNECT -> R.string.setting_power_disconnect_title
+    }
+
+    private fun onPowerModeClicked(slot: PowerSlot) {
+        val context = requireContext()
+        if (!SmartPack.isAvailable(context)) {
+            refreshPowerSection()
+            UiUtils.toast(context, getString(R.string.power_mode_unavailable))
+            return
+        }
+
+        val current = currentMode(slot)
+        if (current == null) {
+            launchPowerPicker(slot)
+            return
+        }
+
+        val options = arrayOf(
+            getString(R.string.power_mode_choose),
+            getString(R.string.power_mode_apply_now),
+            getString(R.string.power_mode_none)
+        )
+        MaterialAlertDialogBuilder(context)
+            .setTitle(powerSlotTitle(slot))
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> launchPowerPicker(slot)
+                    1 -> applyPowerModeNow(current)
+                    2 -> {
+                        setPowerMode(slot, null)
+                        UiUtils.toast(context, getString(R.string.power_mode_removed))
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun launchPowerPicker(slot: PowerSlot) {
+        val context = requireContext()
+        val intent = SmartPack.buildEditIntent(context, currentMode(slot))
+        if (intent == null) {
+            refreshPowerSection()
+            UiUtils.toast(context, getString(R.string.power_mode_picker_failed))
+            return
+        }
+        pendingPowerSlot = slot
+        try {
+            powerModePickerLauncher.launch(intent)
+        } catch (_: Exception) {
+            pendingPowerSlot = null
+            UiUtils.toast(context, getString(R.string.power_mode_picker_failed))
+        }
+    }
+
+    private fun applyPowerModeNow(mode: PowerMode) {
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { SmartPack.applyMode(appContext, mode) }
+            if (!isAdded) return@launch
+            UiUtils.toast(
+                requireContext(),
+                if (ok) getString(R.string.power_mode_applied_format, mode.displayName)
+                else getString(R.string.power_mode_apply_failed)
+            )
+        }
     }
 }
