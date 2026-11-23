@@ -7,18 +7,26 @@
     android:clipToPadding="false"
     android:padding="12dp">
 
+    <!--
+        Sem minWidth e com contentPadding=0: o card tem exatamente a largura da linha mais
+        larga, então o fundo selecionável de cada linha cobre todo o popup.
+        O padding do FrameLayout acima é só a folga da sombra.
+    -->
     <com.google.android.material.card.MaterialCardView
+        android:id="@+id/menu_card"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:minWidth="200dp"
         app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
         app:cardCornerRadius="24dp"
         app:cardElevation="8dp"
+        app:cardPreventCornerOverlap="false"
+        app:cardUseCompatPadding="false"
+        app:contentPadding="0dp"
         app:strokeWidth="0dp">
 
         <LinearLayout
             android:id="@+id/menu_container"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingTop="8dp"

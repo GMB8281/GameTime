@@ -1,11 +1,13 @@
 package com.marinov.gametime.ui.common
 
 import android.content.Context
+import android.content.res.Configuration
 import android.view.View
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import com.marinov.gametime.logic.settings.SettingsRepository
 
 object UiUtils {
 
@@ -20,8 +22,15 @@ object UiUtils {
         }
     }
 
-    fun gridSpanCount(context: Context): Int =
-        (context.resources.configuration.screenWidthDp / 112).coerceIn(3, 8)
+    fun isLandscape(context: Context): Boolean =
+        context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    /**
+     * Rótulos da grade: sempre visíveis em retrato; na horizontal dependem da preferência
+     * do usuário (Configurações → Interface).
+     */
+    fun gridLabelsVisible(context: Context): Boolean =
+        !isLandscape(context) || SettingsRepository.settings.value.showLabelsInLandscape
 
     fun toast(context: Context, text: String) {
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()

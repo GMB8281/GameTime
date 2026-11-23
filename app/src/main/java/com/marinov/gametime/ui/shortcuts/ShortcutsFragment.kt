@@ -11,6 +11,7 @@ import com.marinov.gametime.logic.shortcuts.ShortcutLaunchResult
 import com.marinov.gametime.logic.shortcuts.ShortcutRepository
 import com.marinov.gametime.ui.common.BaseGridFragment
 import com.marinov.gametime.ui.common.GridItem
+import com.marinov.gametime.ui.common.UiUtils
 import com.marinov.gametime.ui.picker.ShortcutPickerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,11 +51,8 @@ class ShortcutsFragment : BaseGridFragment() {
 
     override fun removeItem(item: GridItem) {
         val entry = item.payload as? ShortcutEntry ?: return
-        val appContext = requireContext().applicationContext
-        ShortcutRepository.remove(appContext, entry)
-        Snackbar.make(requireView(), getString(R.string.removed_format, entry.label), Snackbar.LENGTH_LONG)
-            .setAction(R.string.undo) { ShortcutRepository.add(appContext, entry) }
-            .show()
+        ShortcutRepository.remove(requireContext().applicationContext, entry)
+        UiUtils.toast(requireContext(), getString(R.string.removed_format, entry.label))
     }
 
     override fun startAddFlow() {

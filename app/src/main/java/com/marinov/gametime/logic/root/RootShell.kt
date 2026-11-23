@@ -8,9 +8,22 @@ import java.util.concurrent.TimeUnit
 object RootShell {
 
     private const val TAG = "GameTimeRoot"
+    private const val OK_MARKER = "GT_OK:"
+    private const val FAIL_MARKER = "GT_FAIL:"
+    private const val DEFAULT_TIMEOUT_SECONDS = 30L
+    private const val FORCE_STOP_TIMEOUT_SECONDS = 60L
 
     data class Result(val exitCode: Int, val output: String) {
         val success: Boolean get() = exitCode == 0
+    }
+
+    /** Resultado detalhado do encerramento em lote (por pacote). */
+    data class ForceStopResult(
+        val requested: List<String>,
+        val stopped: List<String>,
+        val failed: List<String>
+    ) {
+        val success: Boolean get() = failed.isEmpty()
     }
 
     @Volatile private var cachedAvailable = false
@@ -24,7 +37,10 @@ object RootShell {
         return available
     }
 
-    fun exec(commands: List<String>): Result {
+    fun exec(
+        commands: List<String>,
+        timeoutSeconds: Long = DEFAULT_TIMEOUT_SECONDS
+    ): Result {
         return try {
             val process = ProcessBuilder("su").redirectErrorStream(true).start()
             process.outputStream.bufferedWriter().use { writer ->
@@ -34,7 +50,7 @@ object RootShell {
             }
             val output = process.inputStream.bufferedReader().readText()
             val exited = if (Build.VERSION.SDK_INT >= 26) {
-                process.waitFor(30, TimeUnit.SECONDS)
+                process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
             } else {
                 process.waitFor(); true
             }
@@ -50,11 +66,63 @@ object RootShell {
         }
     }
 
-    /** Encerra apps com root (am force-stop). Pacotes vêm do PackageManager, sem risco de injeção. */
-    fun forceStopPackages(packages: Collection<String>): Boolean {
-        if (packages.isEmpty()) return true
-        return exec(packages.map { "am force-stop $it" }).success
+    /** Wrapper simples (mantido por compatibilidade). */
+    fun forceStopPackages(packages: Collection<String>): Boolean = forceStopAll(packages).success
+
+    /**
+     * Encerra TODOS os pacotes informados com `am force-stop`, um por um, na mesma sessão su.
+     * Cada comando imprime um marcador próprio, então o resultado é verificado por pacote
+     * (o exit code do shell sozinho não diz nada: o último `exit` sempre retorna 0).
+     * Pacotes em execução vão primeiro, para o encerramento acontecer o quanto antes.
+     */
+    fun forceStopAll(packages: Collection<String>): ForceStopResult {
+        val targets = packages.asSequence()
+            .filter { isValidPackageName(it) }
+            .distinct()
+            .toList()
+        if (targets.isEmpty()) return ForceStopResult(emptyList(), emptyList(), emptyList())
+
+        if (!isRootAvailable()) {
+            Log.w(TAG, "Root indisponível; não foi possível fechar ${targets.size} pacote(s)")
+            return ForceStopResult(targets, emptyList(), targets)
+        }
+
+        val running = runningPackages()
+        val ordered = if (running.isEmpty()) targets
+        else targets.sortedByDescending { it in running }
+
+        Log.i(TAG, "force-stop de ${ordered.size} pacote(s): ${ordered.joinToString()}")
+
+        val commands = ordered.map { pkg ->
+            "am force-stop $pkg && echo \"$OK_MARKER$pkg\" || echo \"$FAIL_MARKER$pkg\""
+        }
+        val result = exec(commands, timeoutSeconds = FORCE_STOP_TIMEOUT_SECONDS)
+
+        val confirmed = result.output.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith(OK_MARKER) }
+            .map { it.removePrefix(OK_MARKER) }
+            .toHashSet()
+
+        val stopped = ordered.filter { it in confirmed }
+        val failed = ordered.filter { it !in confirmed }
+        if (failed.isNotEmpty()) Log.w(TAG, "Falha ao fechar: ${failed.joinToString()}")
+        return ForceStopResult(targets, stopped, failed)
     }
+
+    /** Pacotes com processo vivo agora (best-effort; vazio se o `ps` não for suportado). */
+    private fun runningPackages(): Set<String> {
+        val result = exec(listOf("ps -A -o NAME"))
+        if (!result.success) return emptySet()
+        return result.output.lineSequence()
+            .map { it.trim().substringBefore(':') }
+            .filter { it.isNotEmpty() && it.contains('.') && !it.contains(' ') && it != "NAME" }
+            .toHashSet()
+    }
+
+    /** Pacotes vêm do PackageManager, mas nunca passam metacaracteres para o shell. */
+    private fun isValidPackageName(name: String): Boolean =
+        name.isNotEmpty() && name.all { it.isLetterOrDigit() || it == '.' || it == '_' }
 
     /** Inicia uma activity via root — contorna a restrição de abrir activity em background. */
     fun launchActivity(flattenedComponent: String): Boolean =

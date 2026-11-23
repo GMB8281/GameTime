@@ -26,7 +26,9 @@ import com.marinov.gametime.logic.bluetooth.BluetoothUtils
 import com.marinov.gametime.logic.bluetooth.ControllerService
 import com.marinov.gametime.logic.root.RootShell
 import com.marinov.gametime.logic.settings.SettingsRepository
+import com.marinov.gametime.ui.common.ScrollResettable
 import com.marinov.gametime.ui.common.UiUtils
+import com.marinov.gametime.ui.common.applyControllerOrientationEarly
 import com.marinov.gametime.ui.common.bindControllerOrientation
 import com.marinov.gametime.ui.home.HomeFragment
 import com.marinov.gametime.ui.settings.SettingsFragment
@@ -45,6 +47,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var navigationBar: NavigationBarView
+
+    /** Seção visível; usada para saber se a troca de aba é real (e só então voltar ao topo). */
+    private var currentSectionTag: String? = null
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -69,11 +74,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Antes do super: a orientação entra em vigor antes de a janela existir (sem "pulo").
+        applyControllerOrientationEarly()
         super.onCreate(savedInstanceState)
         bindControllerOrientation()
         enableEdgeToEdge()
         setContentView(R.layout.activity_main)
         UiUtils.applySystemBarInsets(findViewById(R.id.main_root))
+
+        val restoredId = savedInstanceState?.getInt(KEY_SELECTED_SECTION) ?: R.id.nav_home
+        // Recriação (rotação/retorno de outra Activity) NÃO zera o scroll: só a troca de aba.
+        currentSectionTag = if (savedInstanceState != null) tagFor(restoredId) else null
 
         // BottomNavigationView (retrato) ou NavigationRailView (paisagem/tablet)
         navigationBar = findViewById(R.id.navigation_bar)
@@ -81,8 +92,7 @@ class MainActivity : AppCompatActivity() {
             showSection(item.itemId)
             true
         }
-        navigationBar.selectedItemId =
-            savedInstanceState?.getInt(KEY_SELECTED_SECTION) ?: R.id.nav_home
+        navigationBar.selectedItemId = restoredId
 
         ContextCompat.registerReceiver(
             this, closeAppReceiver,
@@ -106,12 +116,17 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Navegação por fragments (add/hide/show preserva estado e foco) ----
 
+    private fun tagFor(itemId: Int): String = when (itemId) {
+        R.id.nav_shortcuts -> TAG_SHORTCUTS
+        R.id.nav_settings -> TAG_SETTINGS
+        else -> TAG_HOME
+    }
+
     private fun showSection(itemId: Int) {
-        val tag = when (itemId) {
-            R.id.nav_shortcuts -> TAG_SHORTCUTS
-            R.id.nav_settings -> TAG_SETTINGS
-            else -> TAG_HOME
-        }
+        val tag = tagFor(itemId)
+        val sectionChanged = tag != currentSectionTag
+        currentSectionTag = tag
+
         val fm = supportFragmentManager
         val tx = fm.beginTransaction()
         tx.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_FADE)
@@ -123,6 +138,11 @@ class MainActivity : AppCompatActivity() {
             tx.add(R.id.nav_host_container, createFragment(tag), tag)
         }
         tx.commit()
+
+        // Trocar de seção sempre começa no topo. Voltar do picker (mesma seção) mantém a posição.
+        if (sectionChanged) {
+            (fm.findFragmentByTag(tag) as? ScrollResettable)?.resetScrollToTop()
+        }
     }
 
     private fun createFragment(tag: String): Fragment = when (tag) {

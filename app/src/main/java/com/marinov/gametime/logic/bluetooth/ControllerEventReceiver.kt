@@ -12,7 +12,12 @@ import androidx.core.app.NotificationManagerCompat
 import com.marinov.gametime.R
 import com.marinov.gametime.logic.actions.GameTimeActions
 import com.marinov.gametime.logic.apps.GameRepository
+import com.marinov.gametime.logic.display.BrightnessController
+import com.marinov.gametime.logic.display.ScreenBrightness
+import com.marinov.gametime.logic.display.SystemRotation
 import com.marinov.gametime.logic.notifications.NotificationChannels
+import com.marinov.gametime.logic.power.PowerMode
+import com.marinov.gametime.logic.power.SmartPack
 import com.marinov.gametime.logic.root.RootShell
 import com.marinov.gametime.logic.settings.ConnectAction
 import com.marinov.gametime.logic.settings.DisconnectAction
@@ -21,7 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** Executa as ações configuradas para os eventos do controle. */
+/** Executa as ações configuradas para os eventos do controle (app, jogos, rotação, energia e brilho). */
 class ControllerEventReceiver : BroadcastReceiver() {
 
     companion object {
@@ -41,23 +46,65 @@ class ControllerEventReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun handle(context: Context, intent: Intent) {
+    private suspend fun handle(context: Context, intent: Intent) {
+        SettingsRepository.init(context)
+        GameRepository.init(context)
         val settings = SettingsRepository.settings.value
+
         when (intent.action) {
             ControllerService.ACTION_CONTROLLER_CONNECTED -> {
+                if (settings.forceLandscapeSystem) SystemRotation.forceLandscape(context)
+                applyBrightness(context, settings.brightnessOnConnect)
+                applyPowerMode(context, settings.powerModeOnConnect)
                 if (settings.onConnect == ConnectAction.OPEN_APP) openGameTime(context)
             }
+
             ControllerService.ACTION_CONTROLLER_DISCONNECTED -> {
+                // Restaura mesmo que a opção tenha sido desligada com o controle conectado,
+                // para o aparelho nunca ficar travado na horizontal.
+                SystemRotation.restoreIfNeeded(context)
+                applyBrightness(context, settings.brightnessOnDisconnect)
+                applyPowerMode(context, settings.powerModeOnDisconnect)
                 if (settings.onDisconnect != DisconnectAction.CLOSE_GAMES) return
-                val packages = GameRepository.currentGamePackages()
-                if (packages.isNotEmpty()) {
-                    val ok = RootShell.forceStopPackages(packages)
-                    if (!ok) Log.w(TAG, "Não foi possível fechar os jogos (root indisponível?)")
-                }
+                closeAllGames(context)
                 // Fecha o próprio GameTime sem forçar encerramento.
                 GameTimeActions.broadcastCloseApp(context)
             }
         }
+    }
+
+    /** Modos de energia são independentes das ações de abrir/fechar apps. */
+    private fun applyPowerMode(context: Context, mode: PowerMode?) {
+        if (mode == null) return
+        if (!SmartPack.applyMode(context, mode)) {
+            Log.w(TAG, "Modo de energia \"${mode.displayName}\" não pôde ser aplicado")
+        }
+    }
+
+    private fun applyBrightness(context: Context, brightness: ScreenBrightness?) {
+        if (brightness == null) return
+        if (!BrightnessController.apply(context, brightness)) {
+            Log.w(TAG, "Brilho não pôde ser aplicado")
+        }
+    }
+
+    /**
+     * Encerra de verdade TODOS os jogos (detectados + cadastrados), listando os pacotes
+     * e executando `am force-stop` para cada um com root.
+     */
+    private suspend fun closeAllGames(context: Context) {
+        val packages = GameRepository.allGamePackagesNow()
+        if (packages.isEmpty()) {
+            Log.i(TAG, "Nenhum jogo para encerrar")
+            return
+        }
+        Log.i(TAG, "Encerrando ${packages.size} jogo(s): ${packages.joinToString()}")
+        val result = RootShell.forceStopAll(packages)
+        Log.i(
+            TAG,
+            "Encerrados ${result.stopped.size}/${result.requested.size}" +
+                    if (result.failed.isEmpty()) "" else " — falhas: ${result.failed.joinToString()}"
+        )
     }
 
     private fun openGameTime(context: Context) {
@@ -88,10 +135,12 @@ class ControllerEventReceiver : BroadcastReceiver() {
         val intent = Intent().setComponent(
             ComponentName(context.packageName, GameTimeActions.MAIN_ACTIVITY)
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
         val pendingIntent = PendingIntent.getActivity(
             context, 1, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
         val notification = NotificationCompat.Builder(context, NotificationChannels.CHANNEL_EVENTS)
             .setSmallIcon(R.drawable.ic_gamepad)
             .setContentTitle(context.getString(R.string.notification_connected_title))
@@ -99,6 +148,7 @@ class ControllerEventReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
+
         try {
             NotificationManagerCompat.from(context).notify(EVENT_NOTIFICATION_ID, notification)
         } catch (_: Exception) {

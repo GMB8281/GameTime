@@ -12,7 +12,7 @@ import com.marinov.gametime.ui.common.GridItem
 import com.marinov.gametime.ui.common.UiUtils
 
 /**
- * Seletor de atalhos, como o de um launcher:
+ * Seletor de atalhos, como o de um launcher, sem repetir o que já foi adicionado:
  *  - atalhos estáticos dos apps (os do long-press no ícone) → salvam direto;
  *  - atalhos configuráveis (ACTION_CREATE_SHORTCUT) → abrem a tela do próprio app e salvam o resultado.
  * Atalhos cujo destino não é exportado aparecem marcados com "(root)" e abrem via root.
@@ -37,6 +37,7 @@ class ShortcutPickerActivity : BasePickerActivity() {
             if (result.resultCode != RESULT_OK || data == null || source == null) {
                 return@registerForActivityResult
             }
+
             val shortcutIntent = IntentCompat.getParcelableExtra(
                 data, Intent.EXTRA_SHORTCUT_INTENT, Intent::class.java
             )
@@ -44,6 +45,7 @@ class ShortcutPickerActivity : BasePickerActivity() {
                 UiUtils.toast(this, getString(R.string.shortcut_create_failed))
                 return@registerForActivityResult
             }
+
             val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)
             val bitmap = IntentCompat.getParcelableExtra(
                 data, Intent.EXTRA_SHORTCUT_ICON, Bitmap::class.java
@@ -51,6 +53,7 @@ class ShortcutPickerActivity : BasePickerActivity() {
             val iconResource = IntentCompat.getParcelableExtra(
                 data, Intent.EXTRA_SHORTCUT_ICON_RESOURCE, Intent.ShortcutIconResource::class.java
             )
+
             val entry = ShortcutRepository.addCreated(
                 applicationContext, source, shortcutIntent, name, bitmap, iconResource
             )
@@ -66,8 +69,8 @@ class ShortcutPickerActivity : BasePickerActivity() {
             pendingSource = ShortcutOption.Configurable(
                 key = "$pkg/create:$activity",
                 packageName = pkg,
-                label = savedInstanceState?.getString(STATE_LABEL).orEmpty(),
-                appLabel = savedInstanceState?.getString(STATE_APP_LABEL).orEmpty(),
+                label = savedInstanceState.getString(STATE_LABEL).orEmpty(),
+                appLabel = savedInstanceState.getString(STATE_APP_LABEL).orEmpty(),
                 icon = null,
                 activityName = activity
             )
@@ -88,8 +91,8 @@ class ShortcutPickerActivity : BasePickerActivity() {
 
     override fun emptyMessage(): Int = R.string.no_shortcuts
 
-    override fun loadItems(): List<GridItem> =
-        ShortcutRepository.availableShortcuts(this).map { option ->
+    override suspend fun loadItems(): List<GridItem> =
+        ShortcutRepository.availableShortcutsForPicker(this).map { option ->
             val base = "${option.label}\n${option.appLabel}"
             val title = when (option) {
                 is ShortcutOption.Configurable ->

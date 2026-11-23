@@ -44,8 +44,12 @@ object GameRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+
     private val manualGames = mutableSetOf<String>()
     private val hiddenAutoGames = mutableSetOf<String>()
+
+    /** Último conjunto detectado como jogo (inclui os ocultos da grade). */
+    @Volatile private var lastDetected: Set<String> = emptySet()
 
     private val _games = MutableStateFlow<List<GameApp>>(emptyList())
     val games: StateFlow<List<GameApp>> = _games.asStateFlow()
@@ -86,6 +90,8 @@ object GameRepository {
             val merged = LinkedHashMap<String, GameApp>()
             val detected = AppScanner.detectGames(appContext)
             val detectedPackages = detected.mapTo(HashSet()) { it.packageName }
+            lastDetected = detectedPackages
+
             for ((packageName, label, icon) in detected) {
                 if (packageName in hiddenSnapshot) continue
                 merged[packageName] = GameApp(packageName, label, icon, false, true)
@@ -104,6 +110,7 @@ object GameRepository {
             val validOrder = order.filter { it in merged }
             if (validOrder.size != order.size) writeOrder(validOrder)
             val orderSet = order.toHashSet()
+
             _games.value = validOrder.mapNotNull { merged[it] } +
                     alphabetical.filter { it.packageName !in orderSet }
         }
@@ -155,12 +162,29 @@ object GameRepository {
         }
     }
 
+    /** Pacotes exibidos na grade (ordem atual). */
     fun currentGamePackages(): List<String> = _games.value.map { it.packageName }
+
+    /**
+     * TODOS os jogos a encerrar ao desconectar o controle: detectados (inclusive os ocultos
+     * da grade) + cadastrados manualmente + os que estão na grade. Faz um refresh antes,
+     * para não depender de o processo ter acabado de subir. Rodar em IO.
+     */
+    suspend fun allGamePackagesNow(): List<String> {
+        if (!initialized) return emptyList()
+        refreshNow()
+        val result = LinkedHashSet<String>()
+        synchronized(this) { result.addAll(manualGames) }
+        result.addAll(lastDetected)
+        result.addAll(_games.value.map { it.packageName })
+        result.remove(appContext.packageName)
+        return result.toList()
+    }
 
     private fun persist() {
         prefs.edit {
             putStringSet(KEY_MANUAL, HashSet(manualGames))
-                .putStringSet(KEY_HIDDEN, HashSet(hiddenAutoGames))
+            putStringSet(KEY_HIDDEN, HashSet(hiddenAutoGames))
         }
     }
 
@@ -177,6 +201,6 @@ object GameRepository {
     private fun writeOrder(keys: List<String>) {
         val array = JSONArray()
         keys.forEach { array.put(it) }
-        prefs.edit { putString(KEY_ORDER, array.toString())}
+        prefs.edit { putString(KEY_ORDER, array.toString()) }
     }
 }

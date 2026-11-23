@@ -15,7 +15,7 @@
         android:textAppearance="?attr/textAppearanceHeadlineMedium"
         android:textColor="?attr/colorOnSurface" />
 
-    <androidx.recyclerview.widget.RecyclerView
+    <com.marinov.gametime.ui.widget.GridRecyclerView
         android:id="@+id/grid_recycler"
         android:layout_width="match_parent"
         android:layout_height="0dp"

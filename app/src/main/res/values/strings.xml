@@ -12,8 +12,12 @@
     <string name="shortcuts_title">Atalhos</string>
     <string name="settings_title">Configurações</string>
     <string name="section_controls">Controles</string>
+    <string name="section_interface">Interface</string>
+    <string name="section_rotation">Rotação</string>
+    <string name="section_screen">Tela</string>
+    <string name="section_power_modes">Modos de energia</string>
 
-    <!-- Configurações -->
+    <!-- Configurações: controle -->
     <string name="setting_controller_title">Controle</string>
     <string name="setting_controller_none">Nenhum controle selecionado</string>
     <string name="setting_on_connect_title">Ação ao conectar controle</string>
@@ -22,7 +26,6 @@
     <string name="action_close_games">Fechar jogos</string>
     <string name="action_none">Não fazer nada</string>
     <string name="controller_none_option">Nenhum (desativar)</string>
-
     <string-array name="connect_actions">
         <item>@string/action_open_app</item>
         <item>@string/action_none</item>
@@ -32,12 +35,60 @@
         <item>@string/action_none</item>
     </string-array>
 
+    <!-- Configurações: interface -->
+    <string name="setting_labels_landscape_title">Nomes dos ícones na horizontal</string>
+    <string name="setting_labels_landscape_summary">Mostra o nome dos apps abaixo dos ícones com a tela na horizontal. Ao desativar, a grade fica só com ícones e ganha mais colunas.</string>
+
+    <!-- Configurações: rotação -->
+    <string name="rotation_section_description">Define como a tela gira enquanto o controle Bluetooth estiver conectado.</string>
+    <string name="setting_rotation_app_title">GameTime na horizontal</string>
+    <string name="setting_rotation_app_summary">Gira apenas o GameTime para a horizontal com o controle conectado, mesmo com a rotação automática do aparelho desligada.</string>
+    <string name="setting_rotation_system_title">Forçar horizontal no sistema</string>
+    <string name="setting_rotation_system_summary">Trava o dispositivo inteiro na horizontal ao conectar o controle e devolve a rotação anterior ao desconectar. Afeta todos os apps.</string>
+    <string name="rotation_apply_failed">Não foi possível travar a rotação do sistema</string>
+    <string name="rotation_restore_failed">Não foi possível restaurar a rotação do sistema</string>
+
+    <!-- Configurações: brilho da tela -->
+    <string name="screen_section_description">Define o brilho da tela do sistema quando o controle conecta ou desconecta. Requer permissão para modificar as configurações do sistema ou acesso root.</string>
+    <string name="setting_brightness_connect_title">Brilho ao conectar o controle</string>
+    <string name="setting_brightness_disconnect_title">Brilho ao desconectar o controle</string>
+    <string name="brightness_summary_none">Não alterar</string>
+    <string name="brightness_summary_auto">Brilho automático</string>
+    <string name="brightness_summary_manual_format">Brilho em %1$d%%</string>
+    <string name="brightness_auto_check">Brilho automático</string>
+    <string name="brightness_manual_label">Brilho manual</string>
+    <string name="brightness_value_format">%1$d%%</string>
+    <string name="brightness_value_auto">Automático</string>
+    <string name="brightness_dialog_hint">Com o brilho automático ligado, o sistema controla o brilho e o controle deslizante fica bloqueado.</string>
+    <string name="brightness_dont_change">Não alterar</string>
+    <string name="save">Salvar</string>
+    <string name="write_settings_title">Permissão necessária</string>
+    <string name="write_settings_message">Para alterar o brilho e a rotação, permita que o GameTime modifique as configurações do sistema. Com acesso root concedido, essa permissão não é necessária.</string>
+    <string name="write_settings_open">Abrir configurações</string>
+    <string name="write_settings_denied">Sem permissão para modificar as configurações do sistema</string>
+    <string name="brightness_apply_failed">Não foi possível alterar o brilho da tela</string>
+
+    <!-- Configurações: modos de energia (SmartPack Kernel Manager) -->
+    <string name="power_modes_description">Aplica um perfil do SmartPack Kernel Manager quando o controle conecta ou desconecta. O perfil é executado pelo SmartPack, que precisa de acesso root.</string>
+    <string name="setting_power_connect_title">Ao conectar o controle</string>
+    <string name="setting_power_disconnect_title">Ao desconectar o controle</string>
+    <string name="power_mode_none_summary">Nenhum modo selecionado</string>
+    <string name="power_mode_choose">Escolher modo no SmartPack</string>
+    <string name="power_mode_apply_now">Aplicar agora</string>
+    <string name="power_mode_none">Nenhum (desativar)</string>
+    <string name="power_mode_saved_format">Modo \"%1$s\" definido</string>
+    <string name="power_mode_removed">Modo de energia removido</string>
+    <string name="power_mode_applied_format">Modo \"%1$s\" aplicado</string>
+    <string name="power_mode_apply_failed">Não foi possível aplicar o modo de energia</string>
+    <string name="power_mode_picker_failed">Não foi possível abrir o seletor de perfis do SmartPack</string>
+    <string name="power_mode_invalid">O SmartPack não retornou um modo válido</string>
+    <string name="power_mode_unavailable">O SmartPack Kernel Manager não está disponível</string>
+
     <!-- Grade / popup -->
     <string name="add">Adicionar</string>
     <string name="menu_open">Abrir</string>
     <string name="menu_move">Mover</string>
     <string name="menu_remove">Remover</string>
-    <string name="undo">Desfazer</string>
     <string name="removed_format">\"%1$s\" removido</string>
     <string name="added_format">\"%1$s\" adicionado</string>
     <string name="launch_error_format">Não foi possível abrir \"%1$s\"</string>
@@ -48,11 +99,10 @@
     <!-- Pickers -->
     <string name="add_game_title">Adicionar jogo</string>
     <string name="add_shortcut_title">Adicionar atalho</string>
-    <string name="no_apps">Nenhum app encontrado</string>
-    <string name="no_shortcuts">Nenhum atalho encontrado</string>
+    <string name="no_apps">Nenhum app novo para adicionar</string>
+    <string name="no_shortcuts">Nenhum atalho novo para adicionar</string>
     <string name="loading">Carregando…</string>
     <string name="cd_navigate_back">Voltar</string>
-    <string name="search_hint">Buscar…</string>
     <string name="root_activity_format">%1$s (root)</string>
     <string name="shortcut_configurable_format">%1$s (configurar)</string>
     <string name="shortcut_create_failed">Não foi possível criar o atalho</string>
