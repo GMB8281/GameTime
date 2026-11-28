@@ -4,17 +4,25 @@ import android.os.Build
 import android.util.Log
 import java.util.concurrent.TimeUnit
 
-/** Acesso root via `su` (Magisk/KernelSU). Todas as chamadas devem rodar fora da main thread. */
+/**
+ * Acesso root via `su` (Magisk/KernelSU).
+ *
+ * Todas as chamadas devem rodar fora da main thread.
+ */
 object RootShell {
 
     private const val TAG = "GameTimeRoot"
+
     private const val OK_MARKER = "GT_OK:"
     private const val FAIL_MARKER = "GT_FAIL:"
+
     private const val DEFAULT_TIMEOUT_SECONDS = 30L
     private const val FORCE_STOP_TIMEOUT_SECONDS = 60L
+    private const val ROOT_CHECK_TIMEOUT_SECONDS = 10L
 
     data class Result(val exitCode: Int, val output: String) {
-        val success: Boolean get() = exitCode == 0
+        val success: Boolean
+            get() = exitCode == 0
     }
 
     /** Resultado detalhado do encerramento em lote (por pacote). */
@@ -23,18 +31,29 @@ object RootShell {
         val stopped: List<String>,
         val failed: List<String>
     ) {
-        val success: Boolean get() = failed.isEmpty()
+        val success: Boolean
+            get() = failed.isEmpty()
     }
 
-    @Volatile private var cachedAvailable = false
+    /**
+     * Executa `id` como root. Isso pode disparar o prompt do gerenciador de root.
+     * Deve ser usado apenas pelo fluxo discreto de verificação.
+     */
+    fun requestRootAccessNow(): Boolean {
+        val result = exec(listOf("id"), ROOT_CHECK_TIMEOUT_SECONDS)
+        return result.success && result.output.contains("uid=0")
+    }
 
-    /** Executa `id` para verificar root (na 1ª vez dispara o prompt do gerenciador). */
+    /**
+     * Sem forceCheck, apenas devolve o estado já conhecido/persistido.
+     * Assim, nenhum prompt é disparado acidentalmente em segundo plano.
+     */
     fun isRootAvailable(forceCheck: Boolean = false): Boolean {
-        if (cachedAvailable && !forceCheck) return true
-        val result = exec(listOf("id"))
-        val available = result.success && result.output.contains("uid=0")
-        if (available) cachedAvailable = true
-        return available
+        return if (forceCheck) {
+            requestRootAccessNow()
+        } else {
+            RootAvailability.isAvailable
+        }
     }
 
     fun exec(
@@ -43,17 +62,26 @@ object RootShell {
     ): Result {
         return try {
             val process = ProcessBuilder("su").redirectErrorStream(true).start()
+
             process.outputStream.bufferedWriter().use { writer ->
-                commands.forEach { writer.write(it); writer.newLine() }
-                writer.write("exit"); writer.newLine()
+                commands.forEach { command ->
+                    writer.write(command)
+                    writer.newLine()
+                }
+                writer.write("exit")
+                writer.newLine()
                 writer.flush()
             }
+
             val output = process.inputStream.bufferedReader().readText()
+
             val exited = if (Build.VERSION.SDK_INT >= 26) {
                 process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
             } else {
-                process.waitFor(); true
+                process.waitFor()
+                true
             }
+
             if (!exited) {
                 process.destroyForcibly()
                 Result(-1, output)
@@ -67,20 +95,22 @@ object RootShell {
     }
 
     /** Wrapper simples (mantido por compatibilidade). */
-    fun forceStopPackages(packages: Collection<String>): Boolean = forceStopAll(packages).success
+    fun forceStopPackages(packages: Collection<String>): Boolean =
+        forceStopAll(packages).success
 
     /**
      * Encerra TODOS os pacotes informados com `am force-stop`, um por um, na mesma sessão su.
-     * Cada comando imprime um marcador próprio, então o resultado é verificado por pacote
-     * (o exit code do shell sozinho não diz nada: o último `exit` sempre retorna 0).
-     * Pacotes em execução vão primeiro, para o encerramento acontecer o quanto antes.
+     * Cada comando imprime um marcador próprio, então o resultado é verificado por pacote.
      */
     fun forceStopAll(packages: Collection<String>): ForceStopResult {
         val targets = packages.asSequence()
             .filter { isValidPackageName(it) }
             .distinct()
             .toList()
-        if (targets.isEmpty()) return ForceStopResult(emptyList(), emptyList(), emptyList())
+
+        if (targets.isEmpty()) {
+            return ForceStopResult(emptyList(), emptyList(), emptyList())
+        }
 
         if (!isRootAvailable()) {
             Log.w(TAG, "Root indisponível; não foi possível fechar ${targets.size} pacote(s)")
@@ -88,14 +118,18 @@ object RootShell {
         }
 
         val running = runningPackages()
-        val ordered = if (running.isEmpty()) targets
-        else targets.sortedByDescending { it in running }
+        val ordered = if (running.isEmpty()) {
+            targets
+        } else {
+            targets.sortedByDescending { it in running }
+        }
 
         Log.i(TAG, "force-stop de ${ordered.size} pacote(s): ${ordered.joinToString()}")
 
         val commands = ordered.map { pkg ->
             "am force-stop $pkg && echo \"$OK_MARKER$pkg\" || echo \"$FAIL_MARKER$pkg\""
         }
+
         val result = exec(commands, timeoutSeconds = FORCE_STOP_TIMEOUT_SECONDS)
 
         val confirmed = result.output.lineSequence()
@@ -106,14 +140,21 @@ object RootShell {
 
         val stopped = ordered.filter { it in confirmed }
         val failed = ordered.filter { it !in confirmed }
-        if (failed.isNotEmpty()) Log.w(TAG, "Falha ao fechar: ${failed.joinToString()}")
+
+        if (failed.isNotEmpty()) {
+            Log.w(TAG, "Falha ao fechar: ${failed.joinToString()}")
+        }
+
         return ForceStopResult(targets, stopped, failed)
     }
 
-    /** Pacotes com processo vivo agora (best-effort; vazio se o `ps` não for suportado). */
+    /** Pacotes com processo vivo agora (best-effort). */
     private fun runningPackages(): Set<String> {
+        if (!isRootAvailable()) return emptySet()
+
         val result = exec(listOf("ps -A -o NAME"))
         if (!result.success) return emptySet()
+
         return result.output.lineSequence()
             .map { it.trim().substringBefore(':') }
             .filter { it.isNotEmpty() && it.contains('.') && !it.contains(' ') && it != "NAME" }
@@ -124,15 +165,19 @@ object RootShell {
     private fun isValidPackageName(name: String): Boolean =
         name.isNotEmpty() && name.all { it.isLetterOrDigit() || it == '.' || it == '_' }
 
-    /** Inicia uma activity via root — contorna a restrição de abrir activity em background. */
-    fun launchActivity(flattenedComponent: String): Boolean =
-        exec(listOf("am start -n $flattenedComponent")).success
+    /** Inicia uma activity via root. */
+    fun launchActivity(flattenedComponent: String): Boolean {
+        if (!isRootAvailable()) return false
+        return exec(listOf("am start -n $flattenedComponent")).success
+    }
 
     /**
-     * Inicia uma Intent qualquer via root. [uri] vem de Intent.toUri(URI_INTENT_SCHEME);
-     * vai entre aspas simples (com escape) para não permitir injeção de comandos.
+     * Inicia uma Intent qualquer via root.
+     * [uri] vem de Intent.toUri(URI_INTENT_SCHEME); vai entre aspas simples (com escape).
      */
     fun startIntentUri(uri: String): Boolean {
+        if (!isRootAvailable()) return false
+
         val quoted = "'" + uri.replace("'", "'\\''") + "'"
         return exec(listOf("am start $quoted")).success
     }

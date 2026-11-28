@@ -24,12 +24,15 @@
     <string name="setting_on_disconnect_title">Ação ao desconectar controle</string>
     <string name="action_open_app">Abrir app</string>
     <string name="action_close_games">Fechar jogos</string>
+    <string name="action_close_games_no_root">Ir para a tela inicial e fechar app</string>
     <string name="action_none">Não fazer nada</string>
     <string name="controller_none_option">Nenhum (desativar)</string>
+
     <string-array name="connect_actions">
         <item>@string/action_open_app</item>
         <item>@string/action_none</item>
     </string-array>
+
     <string-array name="disconnect_actions">
         <item>@string/action_close_games</item>
         <item>@string/action_none</item>
