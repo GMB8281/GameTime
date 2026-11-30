@@ -6,10 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -57,19 +55,12 @@ class MainActivity : AppCompatActivity() {
     private val bluetoothPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) ControllerService.start(this)
-            ensureBatteryOptimization()
-        }
-
-    private val batteryOptimizationLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             requestRootSilently()
         }
 
     private val closeAppReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == GameTimeActions.ACTION_CLOSE_APP) {
-                finishAndRemoveTask()
-            }
+            if (intent?.action == GameTimeActions.ACTION_CLOSE_APP) finishAndRemoveTask()
         }
     }
 
@@ -109,15 +100,14 @@ class MainActivity : AppCompatActivity() {
 
         ControllerService.start(this)
 
-        if (savedInstanceState == null) {
-            startOnboarding()
-        }
+        if (savedInstanceState == null) startOnboarding()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
 
-        // Reabertura do app via launcher com a Activity já existente.
+        // Reabertura do app via launcher com a Activity já existente:
+        // pede root de novo (o usuário pode ter concedido root depois).
         requestRootSilently()
     }
 
@@ -176,7 +166,9 @@ class MainActivity : AppCompatActivity() {
         else -> HomeFragment()
     }
 
-    // ---- Onboarding: notificações → bluetooth → bateria → root discreto ----
+    // ---- Onboarding: notificações → bluetooth → root discreto ----
+    // (Sem pedir isenção de bateria: restrito pela política da Play.
+    //  Quem mantém o app vivo em segundo plano é o foreground service com notificação.)
 
     private fun startOnboarding() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
@@ -195,40 +187,21 @@ class MainActivity : AppCompatActivity() {
             bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             ControllerService.start(this)
-            ensureBatteryOptimization()
-        }
-    }
-
-    private fun ensureBatteryOptimization() {
-        val powerManager = getSystemService(android.os.PowerManager::class.java)
-
-        if (powerManager == null || powerManager.isIgnoringBatteryOptimizations(packageName)) {
-            requestRootSilently()
-            return
-        }
-
-        try {
-            batteryOptimizationLauncher.launch(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:$packageName")
-                )
-            )
-        } catch (_: Exception) {
             requestRootSilently()
         }
     }
 
     /**
-     * Solicita root de maneira discreta, sem popup do app.
-     * O gerenciador de root pode mostrar o prompt dele, o que é esperado.
+     * Solicita root de maneira discreta, em segundo plano, sem popup do app.
+     * O gerenciador de root (Magisk/KernelSU) pode mostrar o prompt dele — é o esperado.
+     * O resultado atualiza RootAvailability, que a UI usa para mostrar/ocultar as funções root.
      */
     private fun requestRootSilently() {
         val now = System.currentTimeMillis()
 
-        if (now - lastRootRequestAt < ROOT_REQUEST_MIN_INTERVAL_MS) {
-            return
-        }
+        // Evita pedido duplicado quando o onboarding e o resultado de permissão
+        // chegam quase ao mesmo tempo.
+        if (now - lastRootRequestAt < ROOT_REQUEST_MIN_INTERVAL_MS) return
 
         lastRootRequestAt = now
         RootAvailability.refresh(force = true)
