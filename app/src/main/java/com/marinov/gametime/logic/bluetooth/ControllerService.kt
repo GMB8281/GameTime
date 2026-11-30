@@ -9,7 +9,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -26,12 +25,16 @@ import com.marinov.gametime.logic.notifications.NotificationChannels
 import com.marinov.gametime.logic.settings.SettingsRepository
 
 /**
- * Serviço que monitora o controle Bluetooth escolhido.
+ * Serviço em PRIMEIRO PLANO (foreground service) que monitora o controle Bluetooth escolhido.
  *
- * Estratégia de foreground service:
- * - Não dependemos de FOREGROUND_SERVICE genérico.
- * - Tentamos usar connectedDevice FGS quando o sistema permite.
- * - Se não for possível, o serviço pode continuar como serviço normal, sem crash.
+ * Para se manter vivo em segundo plano ele PRECISA:
+ *  - da permissão normal FOREGROUND_SERVICE + a permissão do tipo FOREGROUND_SERVICE_CONNECTED_DEVICE;
+ *  - chamar startForeground() com uma notificação persistente (setOngoing);
+ *  - rodar como START_STICKY para ser recriado se o sistema o matar.
+ *
+ * Além dos broadcasts em tempo real, o último estado é persistido: se um evento de
+ * conexão/desconexão acontecer enquanto o serviço estava morto, ao reiniciar ele reconcilia
+ * o estado e dispara a ação pendente (em vez de ficar "silencioso" até o app ser reaberto).
  */
 class ControllerService : Service() {
 
@@ -44,16 +47,14 @@ class ControllerService : Service() {
         const val EXTRA_CONTROLLER_MAC = "extra_controller_mac"
         const val EXTRA_CONTROLLER_NAME = "extra_controller_name"
 
-        private const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
-
         private const val NOTIFICATION_ID = 1001
         private const val DISCONNECT_CONFIRM_DELAY_MS = 2000L
 
         // BluetoothProfile.INPUT_DEVICE (HID Host) — constante oculta na API pública.
         private const val PROFILE_INPUT_DEVICE = 4
 
-        private const val PERMISSION_CONNECTED_DEVICE =
-            "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
+        private const val STATE_PREFS = "gametime_controller_state"
+        private const val KEY_LAST_CONNECTED = "last_connected"
 
         fun start(context: Context) = send(context)
         fun refresh(context: Context) = send(context)
@@ -64,40 +65,15 @@ class ControllerService : Service() {
             val appContext = context.applicationContext
             val intent = Intent(appContext, ControllerService::class.java)
 
-            // Primeiro tenta serviço normal. Se conseguir, o próprio serviço tenta
-            // se promover para foreground quando permitido.
             try {
-                appContext.startService(intent)
-                return
+                ContextCompat.startForegroundService(appContext, intent)
             } catch (e: Exception) {
-                Log.w(TAG, "startService normal falhou; tentando como foreground connectedDevice", e)
-            }
-
-            // Em segundo plano, só tenta startForegroundService quando connectedDevice é utilizável.
-            if (canUseConnectedDeviceForegroundService(appContext)) {
+                Log.w(TAG, "startForegroundService falhou; tentando startService", e)
                 try {
-                    ContextCompat.startForegroundService(
-                        appContext,
-                        intent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "Não foi possível iniciar o serviço", e)
+                    appContext.startService(intent)
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Não foi possível iniciar o serviço", e2)
                 }
-            } else {
-                Log.w(TAG, "Serviço não iniciado em segundo plano: FGS connectedDevice indisponível")
-            }
-        }
-
-        private fun canUseConnectedDeviceForegroundService(context: Context): Boolean {
-            if (Build.VERSION.SDK_INT < 34) return false
-
-            return try {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    PERMISSION_CONNECTED_DEVICE
-                ) == PackageManager.PERMISSION_GRANTED
-            } catch (_: Throwable) {
-                false
             }
         }
     }
@@ -108,11 +84,13 @@ class ControllerService : Service() {
     private var proxyRequested = false
     private var receiverRegistered = false
 
-    // Toda mudança é publicada em ControllerState (a UI usa para forçar a orientação).
+    // Toda mudança é publicada em ControllerState (a UI usa para forçar a orientação)
+    // e persistida, para reconciliar eventos perdidos após uma reinicialização do serviço.
     private var lastConnected = false
         set(value) {
             field = value
             ControllerState.setConnected(value)
+            persistConnected(value)
         }
 
     private var pendingDisconnect: Runnable? = null
@@ -124,26 +102,18 @@ class ControllerService : Service() {
             when (intent.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = IntentCompat.getParcelableExtra(
-                        intent,
-                        BluetoothDevice.EXTRA_DEVICE,
-                        BluetoothDevice::class.java
+                        intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java
                     ) ?: return
 
-                    if (device.address.equals(selectedMac, ignoreCase = true)) {
-                        onConnected()
-                    }
+                    if (device.address.equals(selectedMac, ignoreCase = true)) onConnected()
                 }
 
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     val device = IntentCompat.getParcelableExtra(
-                        intent,
-                        BluetoothDevice.EXTRA_DEVICE,
-                        BluetoothDevice::class.java
+                        intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java
                     ) ?: return
 
-                    if (device.address.equals(selectedMac, ignoreCase = true)) {
-                        onDisconnected()
-                    }
+                    if (device.address.equals(selectedMac, ignoreCase = true)) onDisconnected()
                 }
 
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
@@ -165,7 +135,7 @@ class ControllerService : Service() {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             if (profile == PROFILE_INPUT_DEVICE) {
                 inputProxy = proxy
-                syncStateQuietly()
+                syncState()
             }
         }
 
@@ -176,50 +146,33 @@ class ControllerService : Service() {
         }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        // Restaura o último estado conhecido (sem emitir evento ainda).
+        lastConnected = statePrefs().getBoolean(KEY_LAST_CONNECTED, false)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val startedAsForeground =
-            intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
-
-        val foreground = tryStartForeground()
-
-        // Se foi iniciado como foreground e não conseguiu virar foreground,
-        // encerra imediatamente para evitar ANR de startForegroundService.
-        if (startedAsForeground && !foreground) {
+        // Precisa virar foreground imediatamente (com notificação persistente),
+        // senão o sistema congela/mata o processo em segundo plano.
+        if (!startAsForeground()) {
             stopSelf()
             return START_NOT_STICKY
         }
 
         ensureReceiver()
         ensureProxy()
-        syncStateQuietly()
+        syncState()
 
         return START_STICKY
     }
 
-    @android.annotation.SuppressLint("InlinedApi")
-    private fun tryStartForeground(): Boolean {
-        if (!canUseConnectedDeviceForegroundService(this)) return false
+    private fun startAsForeground(): Boolean {
+        // Garante o canal mesmo se o processo tiver sido recriado.
+        NotificationChannels.create(this)
 
-        return try {
-            val notification = buildNotification()
-
-            val type = if (Build.VERSION.SDK_INT >= 34) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                0
-            }
-
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
-            true
-        } catch (e: Throwable) {
-            Log.w(TAG, "startForeground connectedDevice falhou", e)
-            false
-        }
-    }
-
-    private fun buildNotification(): android.app.Notification {
         val settings = SettingsRepository.settings.value
 
         val text = if (settings.controllerName != null) {
@@ -235,7 +188,7 @@ class ControllerService : Service() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, NotificationChannels.CHANNEL_SERVICE)
+        val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_gamepad)
             .setContentTitle(getString(R.string.notification_service_title))
             .setContentText(text)
@@ -246,6 +199,20 @@ class ControllerService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentIntent)
             .build()
+
+        return try {
+            val type = if (Build.VERSION.SDK_INT >= 29) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                0
+            }
+
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground falhou (verifique FOREGROUND_SERVICE + tipo connectedDevice)", e)
+            false
+        }
     }
 
     private fun ensureReceiver() {
@@ -275,23 +242,30 @@ class ControllerService : Service() {
             ?.getProfileProxy(this, profileListener, PROFILE_INPUT_DEVICE) == true
     }
 
-    /** Atualiza o estado sem emitir eventos (start/refresh/boot). */
-    private fun syncStateQuietly() {
+    /**
+     * Reconcilia o estado real do controle com o último estado persistido.
+     * Se houver diferença (evento perdido enquanto o serviço estava morto), dispara a ação.
+     * Se for igual, apenas atualiza a UI silenciosamente (sem re-aplicar ações já feitas).
+     */
+    private fun syncState() {
         val mac = SettingsRepository.settings.value.controllerMac
 
         if (mac == null) {
-            lastConnected = false
+            cancelPendingDisconnect()
+            if (lastConnected) lastConnected = false
             return
         }
 
         val proxy = inputProxy ?: return
 
-        lastConnected = try {
+        val connected = try {
             val device = BluetoothUtils.adapter(this)?.getRemoteDevice(mac)
             device != null && proxy.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED
         } catch (e: Exception) {
-            lastConnected
+            return
         }
+
+        if (connected) onConnected() else onDisconnected()
     }
 
     private fun onConnected() {
@@ -346,6 +320,12 @@ class ControllerService : Service() {
                 .putExtra(EXTRA_CONTROLLER_MAC, settings.controllerMac)
                 .putExtra(EXTRA_CONTROLLER_NAME, settings.controllerName)
         )
+    }
+
+    private fun statePrefs() = getSharedPreferences(STATE_PREFS, MODE_PRIVATE)
+
+    private fun persistConnected(value: Boolean) {
+        statePrefs().edit().putBoolean(KEY_LAST_CONNECTED, value).apply()
     }
 
     override fun onDestroy() {
