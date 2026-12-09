@@ -1,6 +1,7 @@
 package com.marinov.gametime
 
 import android.app.Application
+import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
 import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
@@ -13,6 +14,11 @@ class GameTimeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Respeita Configuration.UI_MODE_NIGHT_MASK em qualquer versão compatível.
+        // Em Android 7/8 isso também permite detectar o modo noturno informado por
+        // ferramentas de terceiros/OEM, mesmo sem um seletor nativo no sistema.
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
         // Material 3 Expressive + cores dinâmicas (Android 12+)
         DynamicColors.applyToActivitiesIfAvailable(this)

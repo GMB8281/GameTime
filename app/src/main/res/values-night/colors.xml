@@ -1,24 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#6750A4</color>
-    <color name="on_primary">#FFFFFF</color>
-    <color name="primary_container">#EADDFF</color>
-    <color name="on_primary_container">#21005D</color>
-    <color name="secondary">#625B71</color>
-    <color name="on_secondary">#FFFFFF</color>
-    <color name="secondary_container">#E8DEF8</color>
-    <color name="on_secondary_container">#1D192B</color>
-    <color name="surface">#FEF7FF</color>
-    <color name="on_surface">#1D1B20</color>
-    <color name="surface_variant">#E7E0EC</color>
-    <color name="on_surface_variant">#49454F</color>
-    <color name="surface_container">#F3EDF7</color>
-    <color name="surface_container_high">#ECE6F0</color>
-    <color name="outline">#79747E</color>
-    <color name="error">#B3261E</color>
-    <color name="on_error">#FFFFFF</color>
+    <!-- Material 3 dark color scheme -->
+    <color name="primary">#D0BCFF</color>
+    <color name="on_primary">#381E72</color>
+    <color name="primary_container">#4F378B</color>
+    <color name="on_primary_container">#EADDFF</color>
+    <color name="secondary">#CCC2DC</color>
+    <color name="on_secondary">#332D41</color>
+    <color name="secondary_container">#4A4458</color>
+    <color name="on_secondary_container">#E8DEF8</color>
+    <color name="surface">#141218</color>
+    <color name="surface_dim">#141218</color>
+    <color name="surface_bright">#3B383E</color>
+    <color name="surface_container_lowest">#0F0D13</color>
+    <color name="surface_container_low">#1D1B20</color>
+    <color name="surface_container_highest">#36343A</color>
+    <color name="on_surface">#E6E0E9</color>
+    <color name="surface_variant">#49454F</color>
+    <color name="on_surface_variant">#CAC4D0</color>
+    <color name="surface_container">#211F26</color>
+    <color name="surface_container_high">#2B2930</color>
+    <color name="outline">#938F99</color>
+    <color name="error">#F2B8B5</color>
+    <color name="on_error">#601410</color>
 
-
+    <!-- Cores legadas mantidas para não quebrar recursos que ainda as referenciem. -->
     <color name="purple_200">#FFBB86FC</color>
     <color name="purple_500">#FF6200EE</color>
     <color name="purple_700">#FF3700B3</color>

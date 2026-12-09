@@ -1,5 +1,6 @@
 package com.marinov.gametime.ui.picker
 
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -56,9 +57,14 @@ abstract class BasePickerActivity : AppCompatActivity() {
         applyControllerOrientationEarly()
         super.onCreate(savedInstanceState)
         bindControllerOrientation()
-        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            enableEdgeToEdge()
+        }
         setContentView(R.layout.activity_picker)
-        UiUtils.applySystemBarInsets(findViewById(R.id.picker_root))
+        UiUtils.applySystemBarInsets(
+            findViewById(R.id.picker_root),
+            applyInsetsAsPadding = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        )
 
         findViewById<MaterialToolbar>(R.id.picker_toolbar).apply {
             setTitle(pickerTitle())

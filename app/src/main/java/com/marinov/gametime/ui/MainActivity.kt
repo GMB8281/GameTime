@@ -71,10 +71,15 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         bindControllerOrientation()
-        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            enableEdgeToEdge()
+        }
         setContentView(R.layout.activity_main)
 
-        UiUtils.applySystemBarInsets(findViewById(R.id.main_root))
+        UiUtils.applySystemBarInsets(
+            findViewById(R.id.main_root),
+            applyInsetsAsPadding = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        )
 
         val restoredId = savedInstanceState?.getInt(KEY_SELECTED_SECTION) ?: R.id.nav_home
 
