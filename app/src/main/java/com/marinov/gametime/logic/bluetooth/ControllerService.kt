@@ -123,6 +123,7 @@ class ControllerService : Service() {
                         if (lastConnected) {
                             cancelPendingDisconnect()
                             lastConnected = false
+                            ControllerState.setSynchronized(true)
                             emit(ACTION_CONTROLLER_DISCONNECTED)
                         }
                     }
@@ -148,8 +149,13 @@ class ControllerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // Restaura o último estado conhecido (sem emitir evento ainda).
-        lastConnected = statePrefs().getBoolean(KEY_LAST_CONNECTED, false)
+        // Reutiliza o último estado como provisório: se estava conectado, a trava precisa ser
+        // reaplicada mesmo que o proxy HID demore ou falhe ao responder. O syncState corrigirá
+        // esse valor assim que o perfil Bluetooth confirmar o estado atual.
+        ControllerState.setSynchronized(false)
+        val previouslyConnected = statePrefs().getBoolean(KEY_LAST_CONNECTED, false)
+        lastConnected = previouslyConnected
+        ControllerState.setSynchronized(previouslyConnected)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -253,6 +259,7 @@ class ControllerService : Service() {
         if (mac == null) {
             cancelPendingDisconnect()
             if (lastConnected) lastConnected = false
+            ControllerState.setSynchronized(true)
             return
         }
 
@@ -266,10 +273,13 @@ class ControllerService : Service() {
         }
 
         if (connected) onConnected() else onDisconnected()
+        ControllerState.setSynchronized(true)
     }
 
     private fun onConnected() {
         cancelPendingDisconnect()
+        // Um evento ACL real também confirma o estado, mesmo se o proxy HID ainda não respondeu.
+        ControllerState.setSynchronized(true)
 
         if (!lastConnected) {
             lastConnected = true
@@ -278,7 +288,10 @@ class ControllerService : Service() {
     }
 
     private fun onDisconnected() {
-        if (!lastConnected) return
+        if (!lastConnected) {
+            ControllerState.setSynchronized(true)
+            return
+        }
 
         cancelPendingDisconnect()
 
@@ -288,6 +301,7 @@ class ControllerService : Service() {
             if (isControllerStillConnected()) return@Runnable
 
             lastConnected = false
+            ControllerState.setSynchronized(true)
             emit(ACTION_CONTROLLER_DISCONNECTED)
         }
 
@@ -330,6 +344,8 @@ class ControllerService : Service() {
 
     override fun onDestroy() {
         cancelPendingDisconnect()
+        // Não publicar a desconexão como definitiva: o serviço pode estar apenas sendo recriado.
+        ControllerState.setSynchronized(false)
         ControllerState.setConnected(false)
 
         if (receiverRegistered) {

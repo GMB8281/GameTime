@@ -3,6 +3,7 @@ package com.marinov.gametime
 import android.app.Application
 import com.google.android.material.color.DynamicColors
 import com.marinov.gametime.logic.apps.GameRepository
+import com.marinov.gametime.logic.display.SystemRotationCoordinator
 import com.marinov.gametime.logic.notifications.NotificationChannels
 import com.marinov.gametime.logic.root.RootAvailability
 import com.marinov.gametime.logic.settings.SettingsRepository
@@ -20,6 +21,7 @@ class GameTimeApp : Application() {
 
         RootAvailability.init(this)
         SettingsRepository.init(this)
+        SystemRotationCoordinator.start(this)
         GameRepository.init(this)
         ShortcutRepository.init(this)
     }

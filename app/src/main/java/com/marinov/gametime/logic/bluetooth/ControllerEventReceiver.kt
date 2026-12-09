@@ -63,8 +63,11 @@ class ControllerEventReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             ControllerService.ACTION_CONTROLLER_CONNECTED -> {
-                if (settings.forceLandscapeSystem && rootAvailable) {
-                    SystemRotation.forceLandscape(context)
+                // SystemRotation tenta primeiro WRITE_SETTINGS e só usa su se a autorização
+                // já estiver confirmada. Não bloqueamos a tentativa pelo cache de root: ele pode
+                // ainda estar sendo atualizado durante a primeira conexão.
+                if (settings.forceLandscapeSystem && !SystemRotation.forceLandscape(context)) {
+                    Log.w(TAG, "Trava horizontal pendente: root/WRITE_SETTINGS indisponível ou escrita falhou")
                 }
 
                 if (rootAvailable) {

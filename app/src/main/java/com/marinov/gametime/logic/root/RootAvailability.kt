@@ -11,12 +11,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Estado global de root, persistido e observável pela UI.
  *
- * - Toda abertura do app deve chamar refresh(force = true).
- * - Em segundo plano, usa apenas o último estado persistido, sem disparar prompt.
+ * - A abertura do app solicita uma verificação forçada enquanto está em primeiro plano.
+ * - Em segundo plano, as demais funções usam o último estado conhecido, sem abrir prompts.
+ * - Verificações concorrentes são coalescidas para que duas respostas de `su` não sobrescrevam
+ *   uma à outra e façam a disponibilidade parecer alternar aleatoriamente.
  */
 object RootAvailability {
 
@@ -36,9 +39,7 @@ object RootAvailability {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
-
-    @Volatile
-    private var refreshing = false
+    private val refreshing = AtomicBoolean(false)
 
     fun init(context: Context) {
         if (initialized) return
@@ -54,24 +55,22 @@ object RootAvailability {
 
     /**
      * Atualiza o estado de root de forma assíncrona.
-     * Com [force] = true, executa `su id` novamente (pode disparar prompt do gerenciador de root).
+     * Com [force] = true, executa `su id -u` novamente (pode abrir o prompt do gerenciador).
+     * Uma segunda solicitação enquanto a primeira está em andamento não inicia outra sessão `su`.
      */
     fun refresh(force: Boolean = false) {
-        if (!initialized || refreshing) return
+        if (!initialized || !refreshing.compareAndSet(false, true)) return
 
-        refreshing = true
         scope.launch {
             try {
                 refreshNow(force)
             } finally {
-                refreshing = false
+                refreshing.set(false)
             }
         }
     }
 
-    /**
-     * Versão suspend para uso explícito em corrotina.
-     */
+    /** Versão suspend para uso explícito em corrotina. */
     suspend fun refreshNow(force: Boolean): Boolean {
         if (!initialized) return false
 

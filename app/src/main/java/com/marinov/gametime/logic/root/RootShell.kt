@@ -2,7 +2,10 @@ package com.marinov.gametime.logic.root
 
 import android.os.Build
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Acesso root via `su` (Magisk/KernelSU).
@@ -18,7 +21,10 @@ object RootShell {
 
     private const val DEFAULT_TIMEOUT_SECONDS = 30L
     private const val FORCE_STOP_TIMEOUT_SECONDS = 60L
-    private const val ROOT_CHECK_TIMEOUT_SECONDS = 10L
+
+    // A verificação pode abrir o diálogo do Magisk/KernelSU. Damos tempo para o usuário responder,
+    // mas agora o timeout realmente limita o processo (inclusive enquanto ele aguarda o diálogo).
+    private const val ROOT_CHECK_TIMEOUT_SECONDS = 45L
 
     data class Result(val exitCode: Int, val output: String) {
         val success: Boolean
@@ -36,12 +42,12 @@ object RootShell {
     }
 
     /**
-     * Executa `id` como root. Isso pode disparar o prompt do gerenciador de root.
-     * Deve ser usado apenas pelo fluxo discreto de verificação.
+     * Executa `id -u` como root. Isso pode disparar o prompt do gerenciador de root.
+     * Deve ser usado apenas pelo fluxo explícito de verificação.
      */
     fun requestRootAccessNow(): Boolean {
-        val result = exec(listOf("id"), ROOT_CHECK_TIMEOUT_SECONDS)
-        return result.success && result.output.contains("uid=0")
+        val result = exec(listOf("id -u"), ROOT_CHECK_TIMEOUT_SECONDS)
+        return result.success && result.output.lineSequence().any { it.trim() == "0" }
     }
 
     /**
@@ -56,14 +62,40 @@ object RootShell {
         }
     }
 
+    /**
+     * Executa uma sessão `su`, envia os comandos e coleta a saída em paralelo.
+     *
+     * A leitura da saída não pode acontecer antes do waitFor com timeout: readText() espera EOF e,
+     * quando o `su` aguarda autorização, o EOF não chega. Isso anulava o timeout antigo e podia
+     * deixar a disponibilidade de root presa indefinidamente.
+     */
     fun exec(
         commands: List<String>,
         timeoutSeconds: Long = DEFAULT_TIMEOUT_SECONDS
     ): Result {
-        return try {
-            val process = ProcessBuilder("su").redirectErrorStream(true).start()
+        var process: Process? = null
+        val outputBuffer = ByteArrayOutputStream()
 
-            process.outputStream.bufferedWriter().use { writer ->
+        return try {
+            val runningProcess = ProcessBuilder("su")
+                .redirectErrorStream(true)
+                .start()
+            process = runningProcess
+
+            val outputReader = Thread({
+                try {
+                    runningProcess.inputStream.use { input ->
+                        input.copyTo(outputBuffer)
+                    }
+                } catch (_: Exception) {
+                    // O processo pode ser encerrado pelo timeout; nesse caso a saída parcial serve.
+                }
+            }, "GameTime-su-output").apply {
+                isDaemon = true
+                start()
+            }
+
+            runningProcess.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
                 commands.forEach { command ->
                     writer.write(command)
                     writer.newLine()
@@ -73,24 +105,62 @@ object RootShell {
                 writer.flush()
             }
 
-            val output = process.inputStream.bufferedReader().readText()
-
-            val exited = if (Build.VERSION.SDK_INT >= 26) {
-                process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-            } else {
-                process.waitFor()
-                true
-            }
+            val exited = waitForProcess(runningProcess, timeoutSeconds.coerceAtLeast(1L))
 
             if (!exited) {
-                process.destroyForcibly()
+                Log.w(TAG, "Comando su excedeu o timeout de ${timeoutSeconds}s; encerrando processo")
+                runningProcess.destroyForcibly()
+                waitForProcess(runningProcess, 2L)
+            }
+
+            // Após o processo sair, o pipe fecha e a thread termina. O join é limitado para que
+            // uma anomalia de I/O nunca transforme a coleta da saída em outro bloqueio infinito.
+            outputReader.join(1500L)
+
+            val output = outputBuffer.toString(Charsets.UTF_8.name())
+            if (!exited) {
                 Result(-1, output)
             } else {
-                Result(process.exitValue(), output)
+                Result(runningProcess.exitValue(), output)
             }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            process?.destroyForcibly()
+            Result(-1, outputBuffer.toString(Charsets.UTF_8.name()))
         } catch (e: Exception) {
+            process?.destroyForcibly()
             Log.w(TAG, "Falha ao executar su", e)
-            Result(-1, e.message ?: "")
+            Result(-1, outputBuffer.toString(Charsets.UTF_8.name()).ifBlank { e.message ?: "" })
+        }
+    }
+
+    /**
+     * API 26+ oferece waitFor(timeout). Para Android 7.x (minSdk 24), usamos uma FutureTask
+     * em thread daemon para manter exatamente o mesmo limite sem bloquear o chamador.
+     */
+    private fun waitForProcess(process: Process, timeoutSeconds: Long): Boolean {
+        if (Build.VERSION.SDK_INT >= 26) {
+            return process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        }
+
+        val waiter = FutureTask<Boolean> {
+            process.waitFor()
+            true
+        }
+        Thread(waiter, "GameTime-su-wait").apply {
+            isDaemon = true
+            start()
+        }
+
+        return try {
+            waiter.get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            false
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (e: Exception) {
+            false
         }
     }
 
