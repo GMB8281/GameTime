@@ -28,6 +28,7 @@ import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.ScreenBrightness
 import com.marinov.gametime.logic.display.SystemRotation
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
+import com.marinov.gametime.logic.input.WiredGamepads
 import com.marinov.gametime.logic.notifications.DoNotDisturbController
 import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
 import com.marinov.gametime.logic.overlay.HomeKeyCapture
@@ -49,7 +50,6 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SettingsFragment : Fragment(), ScrollResettable {
-
     private enum class PowerSlot { CONNECT, DISCONNECT }
     private enum class BrightnessSlot { CONNECT, DISCONNECT }
 
@@ -83,8 +83,12 @@ class SettingsFragment : Fragment(), ScrollResettable {
 
     private val bluetoothPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) chooseController()
-            else UiUtils.toast(requireContext(), getString(R.string.permission_bt_denied))
+            // Negada não é um beco sem saída se houver controle com fio conectado.
+            if (granted || WiredGamepads.connected(requireContext()).isNotEmpty()) {
+                chooseController()
+            } else {
+                UiUtils.toast(requireContext(), getString(R.string.permission_bt_denied))
+            }
         }
 
     private val enableBluetoothLauncher =
@@ -298,7 +302,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
             ?: getString(R.string.power_mode_none_summary)
         powerDisconnectSummary?.text = settings.powerModeOnDisconnect?.displayName
             ?: getString(R.string.power_mode_none_summary)
-
         // Overlay: a seção inteira só existe com root; o mapeamento só com a opção ligada.
         overlaySection?.visibility = if (rootAvailable) View.VISIBLE else View.GONE
         overlaySwitch?.isChecked = settings.overlayEnabled
@@ -310,10 +313,15 @@ class SettingsFragment : Fragment(), ScrollResettable {
         )
     }
 
-    // ---- Controle ----
-
+    // ---- Controle (Bluetooth ou com fio/USB, no mesmo diálogo) ----
     private fun onControllerClicked() {
-        if (Build.VERSION.SDK_INT >= 31 && !BluetoothUtils.hasConnectPermission(requireContext())) {
+        val context = requireContext()
+        if (Build.VERSION.SDK_INT >= 31 && !BluetoothUtils.hasConnectPermission(context)) {
+            // Com um controle USB conectado, o seletor funciona sem permissão de Bluetooth.
+            if (WiredGamepads.connected(context).isNotEmpty()) {
+                showControllerDialog()
+                return
+            }
             bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
             return
         }
@@ -322,36 +330,44 @@ class SettingsFragment : Fragment(), ScrollResettable {
 
     private fun chooseController() {
         val context = requireContext()
-        if (BluetoothUtils.adapter(context) == null) {
-            UiUtils.toast(context, getString(R.string.bluetooth_missing))
-            return
-        }
-        if (!BluetoothUtils.isEnabled(context)) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle(R.string.bluetooth_disabled_title)
-                .setMessage(R.string.bluetooth_disabled_message)
-                .setPositiveButton(R.string.enable) { _, _ ->
-                    try {
-                        enableBluetoothLauncher.launch(
-                            Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)
-                        )
-                    } catch (_: Exception) {
+        // Havendo controle(s) com fio, não exige Bluetooth ligado para abrir o seletor.
+        if (WiredGamepads.connected(context).isEmpty()) {
+            if (BluetoothUtils.adapter(context) == null) {
+                UiUtils.toast(context, getString(R.string.bluetooth_missing))
+                return
+            }
+            if (!BluetoothUtils.isEnabled(context)) {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle(R.string.bluetooth_disabled_title)
+                    .setMessage(R.string.bluetooth_disabled_message)
+                    .setPositiveButton(R.string.enable) { _, _ ->
+                        try {
+                            enableBluetoothLauncher.launch(
+                                Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                            )
+                        } catch (_: Exception) {
+                        }
                     }
-                }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
-            return
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+                return
+            }
         }
         showControllerDialog()
     }
 
     private fun showControllerDialog() {
         val context = requireContext()
-        val devices = BluetoothUtils.pairedDevices(context)
-        if (devices.isEmpty()) {
+        val wired = WiredGamepads.connected(context)
+        val canListPaired = BluetoothUtils.adapter(context) != null &&
+                BluetoothUtils.isEnabled(context) &&
+                BluetoothUtils.hasConnectPermission(context)
+        val paired = if (canListPaired) BluetoothUtils.pairedDevices(context) else emptyList()
+
+        if (wired.isEmpty() && paired.isEmpty()) {
             MaterialAlertDialogBuilder(context)
-                .setTitle(R.string.no_paired_title)
-                .setMessage(R.string.no_paired_message)
+                .setTitle(R.string.no_controllers_title)
+                .setMessage(R.string.no_controllers_message)
                 .setPositiveButton(R.string.open_bluetooth_settings) { _, _ ->
                     try {
                         startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -362,16 +378,26 @@ class SettingsFragment : Fragment(), ScrollResettable {
                 .show()
             return
         }
-        val items = arrayOf(getString(R.string.controller_none_option)) +
-                devices.map { "${it.name}\n${it.mac}" }.toTypedArray()
+
+        val items = buildList {
+            add(getString(R.string.controller_none_option))
+            wired.forEach { add("${it.name}\n${getString(R.string.controller_wired_subtitle)}") }
+            paired.forEach { add("${it.name}\n${it.mac}") }
+        }.toTypedArray()
+
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.setting_controller_title)
             .setItems(items) { _, which ->
-                if (which == 0) {
-                    SettingsRepository.setController(null, null)
-                } else {
-                    val device = devices[which - 1]
-                    SettingsRepository.setController(device.name, device.mac)
+                when {
+                    which == 0 -> SettingsRepository.setController(null, null)
+                    which <= wired.size -> {
+                        val device = wired[which - 1]
+                        SettingsRepository.setController(device.name, device.id)
+                    }
+                    else -> {
+                        val device = paired[which - wired.size - 1]
+                        SettingsRepository.setController(device.name, device.mac)
+                    }
                 }
                 ControllerService.refresh(context.applicationContext)
             }
@@ -379,7 +405,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Ações ----
-
     private fun onConnectClicked() {
         val context = requireContext()
         val options = resources.getStringArray(R.array.connect_actions)
@@ -423,7 +448,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Não Perturbe ----
-
     private fun onDndClicked() {
         val enabled = !SettingsRepository.settings.value.autoDoNotDisturb
         val context = requireContext()
@@ -445,7 +469,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Interface ----
-
     private fun onLabelsClicked() {
         val current = SettingsRepository.settings.value.showLabelsInLandscape
         SettingsRepository.setShowLabelsInLandscape(!current)
@@ -453,7 +476,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Overlay sobre jogos ----
-
     private fun onOverlayClicked() {
         val enabled = !SettingsRepository.settings.value.overlayEnabled
         SettingsRepository.setOverlayEnabled(enabled)
@@ -477,7 +499,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
             }
             .setNegativeButton(R.string.cancel, null)
             .create()
-
         val captured = AtomicBoolean(false)
         fun capture(keyCode: Int) {
             if (!HomeKeys.isCapturable(keyCode)) return
@@ -489,7 +510,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
             )
             dialog.dismiss()
         }
-
         // Caminho 1: serviço de acessibilidade (captura até teclas que o sistema esconderia).
         HomeKeyCapture.listener = { keyCode -> capture(keyCode) }
         // Caminho 2: teclas entregues ao próprio diálogo (serviço ainda não ligado).
@@ -509,7 +529,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Rotação ----
-
     /** Só o GameTime: nenhuma permissão é necessária. */
     private fun onAppRotationClicked() {
         val enabled = !SettingsRepository.settings.value.forceLandscapeApp
@@ -562,7 +581,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Brilho da tela ----
-
     private fun brightnessSummary(value: ScreenBrightness?): String = when {
         value == null -> getString(R.string.brightness_summary_none)
         value.auto -> getString(R.string.brightness_summary_auto)
@@ -616,12 +634,10 @@ class SettingsFragment : Fragment(), ScrollResettable {
         val slider = content.findViewById<Slider>(R.id.brightness_slider)
         val valueText = content.findViewById<TextView>(R.id.brightness_value)
         val manualLabel = content.findViewById<TextView>(R.id.brightness_manual_label)
-
         val current = currentBrightness(slot) ?: BrightnessController.readSystem(context)
         autoCheck.isChecked = current.auto
         slider.value = current.levelPercent.toFloat()
             .coerceIn(slider.valueFrom, slider.valueTo)
-
         fun sync() {
             val auto = autoCheck.isChecked
             slider.isEnabled = !auto
@@ -637,7 +653,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
         autoCheck.setOnCheckedChangeListener { _, _ -> sync() }
         slider.addOnChangeListener { _, _, _ -> sync() }
         sync()
-
         MaterialAlertDialogBuilder(context)
             .setTitle(brightnessTitle(slot))
             .setView(content)
@@ -658,14 +673,12 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Permissão WRITE_SETTINGS ----
-
     private fun clearPendingWrite() {
         pendingBrightnessSlot = null
         pendingRotationEnable = false
     }
 
     // ---- Modos de energia (SmartPack) ----
-
     /** A seção inteira some se o SmartPack não estiver instalado/habilitado. */
     private fun refreshPowerSection() {
         val section = powerSection ?: return

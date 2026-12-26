@@ -28,8 +28,10 @@
     <string name="action_close_games_no_root">Ir para a tela inicial e fechar app</string>
     <string name="action_none">Não fazer nada</string>
     <string name="controller_none_option">Nenhum (desativar)</string>
+    <string name="controller_wired_subtitle">Com fio (USB)</string>
+    <string name="controller_wired_fallback_name">Controle USB</string>
     <string name="setting_dnd_connect_title">Não Perturbe ao conectar o controle</string>
-    <string name="setting_dnd_connect_summary">Ativa o Não Perturbe durante a conexão e o desativa ao desconectar. Se outro modo já estiver ativo, ele será mantido. Requer acesso à política de Não Perturbe.</string>
+    <string name="setting_dnd_connect_summary">Ativa o Não Perturbe durante a conexão e o desativa ao desconectar. Se outro modo já estiver ativo, ele será mantido.</string>
     <string name="dnd_permission_denied">Permita que o GameTime controle o modo Não Perturbe nas configurações do Android.</string>
     <string-array name="connect_actions">
         <item>@string/action_open_app</item>
@@ -62,17 +64,15 @@
     <string name="accessibility_service_label">GameTime — botão Home do controle</string>
     <string name="accessibility_service_description">Intercepta o botão Home escolhido no controle para abrir o overlay do GameTime por cima dos jogos enquanto o controle estiver conectado. Também identifica o app em primeiro plano para oferecer o fechamento dele no overlay.</string>
 
-    <!-- Overlay (XMB) -->
+    <!-- Overlay -->
     <string name="overlay_current_app_format">Em execução: %1$s</string>
     <string name="overlay_no_app">Nenhum app em execução</string>
     <string name="overlay_resume">Voltar ao jogo</string>
     <string name="overlay_close">Fechar overlay</string>
     <string name="overlay_close_app">Fechar app atual</string>
     <string name="overlay_close_failed">Não foi possível fechar o app atual</string>
-    <string name="overlay_hint">←/→ navegar • A abrir • B voltar • Home fecha</string>
-
     <!-- Configurações: rotação -->
-    <string name="rotation_section_description">Define como a tela gira enquanto o controle Bluetooth estiver conectado.</string>
+    <string name="rotation_section_description">Define como a tela gira enquanto o controle estiver conectado.</string>
     <string name="setting_rotation_app_title">GameTime na horizontal</string>
     <string name="setting_rotation_app_summary">Gira apenas o GameTime para a horizontal com o controle conectado, mesmo com a rotação automática do aparelho desligada.</string>
     <string name="setting_rotation_system_title">Forçar horizontal no sistema</string>
@@ -139,16 +139,16 @@
     <string name="shortcut_configurable_format">%1$s (configurar)</string>
     <string name="shortcut_create_failed">Não foi possível criar o atalho</string>
 
-    <!-- Bluetooth -->
-    <string name="bluetooth_missing">Este dispositivo não tem Bluetooth</string>
+    <!-- Controle: Bluetooth e com fio (USB/OTG) -->
+    <string name="bluetooth_missing">Este dispositivo não tem Bluetooth. Use um controle com fio via USB (OTG).</string>
     <string name="bluetooth_disabled_title">Bluetooth desligado</string>
-    <string name="bluetooth_disabled_message">Ative o Bluetooth para ver os dispositivos pareados.</string>
+    <string name="bluetooth_disabled_message">Ative o Bluetooth para ver os dispositivos pareados, ou conecte um controle com fio via USB (OTG).</string>
     <string name="bluetooth_still_disabled">O Bluetooth continua desligado</string>
     <string name="enable">Ativar</string>
     <string name="cancel">Cancelar</string>
     <string name="later">Agora não</string>
-    <string name="no_paired_title">Nenhum dispositivo pareado</string>
-    <string name="no_paired_message">Pareie seu controle nas configurações do sistema e volte aqui.</string>
+    <string name="no_controllers_title">Nenhum controle encontrado</string>
+    <string name="no_controllers_message">Conecte um controle com fio via USB (OTG) ou pareie um controle Bluetooth nas configurações do sistema e volte aqui.</string>
     <string name="open_bluetooth_settings">Abrir configurações de Bluetooth</string>
     <string name="permission_bt_denied">Permissão de Bluetooth negada</string>
 

@@ -69,8 +69,9 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val bluetoothPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) ControllerService.start(this)
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // Mesmo com a permissão negada, o serviço pode monitorar um controle com fio.
+            ControllerService.start(this)
             ensureWriteSettingsPermission()
         }
 
@@ -145,7 +146,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- Navegação por fragments (add/hide/show preserva estado e foco) ----
-
     private fun tagFor(itemId: Int): String = when (itemId) {
         R.id.nav_shortcuts -> TAG_SHORTCUTS
         R.id.nav_settings -> TAG_SETTINGS
@@ -182,7 +182,6 @@ class MainActivity : AppCompatActivity() {
     // ---- Onboarding: notificações → bluetooth → WRITE_SETTINGS → root ----
     // (Sem pedir isenção de bateria: restrito pela política da Play.
     //  Quem mantém o app vivo em segundo plano é o foreground service com notificação.)
-
     private fun startOnboarding() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
                 this,
@@ -197,6 +196,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensureBluetoothPermission() {
         if (Build.VERSION.SDK_INT >= 31 && !BluetoothUtils.hasConnectPermission(this)) {
+            // USB não depende de Bluetooth: já inicia o monitoramento se houver controle com fio.
+            ControllerService.start(this)
             bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             ControllerService.start(this)
@@ -217,7 +218,7 @@ class MainActivity : AppCompatActivity() {
         writeSettingsRequestStarted = true
         try {
             writeSettingsPermissionLauncher.launch(BrightnessController.writeSettingsIntent(this))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             writeSettingsRequestStarted = false
             UiUtils.toast(this, getString(R.string.write_settings_denied))
             requestRootSilently()
