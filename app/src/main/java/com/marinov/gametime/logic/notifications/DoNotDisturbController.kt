@@ -1,18 +1,26 @@
 package com.marinov.gametime.logic.notifications
 
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.edit
 
 /**
- * Ativa Não Perturbe apenas quando o filtro estava em ALL antes da conexão.
- * A preferência de posse é persistida para que uma morte/recriação do processo não deixe
- * o dispositivo permanentemente em silêncio. Modos ativos antes da conexão nunca são alterados.
+ * Ativa um Não Perturbe "parcial" quando o controle conecta: silencia apenas
+ * notificações e ligações, mantendo alarmes e mídia ativos.
+ *
+ * Isso é feito com INTERRUPTION_FILTER_ALARMS ("Somente alarmes"): notificações,
+ * mensagens e ligações ficam silenciosas, alarmes continuam tocando e a mídia não é
+ * controlada pelo DND (toca normalmente). Não alteramos a Policy do usuário, então não
+ * há nada de API 28+ nem backup de policy a restaurar.
+ *
+ * A posse é persistida para sobreviver a crash/reboot. Modos ativos antes da conexão
+ * nunca são alterados.
  */
 object DoNotDisturbController {
-
     private const val TAG = "GameTimeDnd"
     private const val PREFS = "gametime_dnd"
     private const val KEY_OWNED = "dnd_enabled_by_gametime"
@@ -27,6 +35,7 @@ object DoNotDisturbController {
         Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
 
     /** Reconcilia o estado desejado. Deve ser chamado fora da main thread. */
+    @SuppressLint("UseKtx")
     @Synchronized
     fun reconcile(context: Context, connected: Boolean, enabled: Boolean) {
         val appContext = context.applicationContext
@@ -41,21 +50,19 @@ object DoNotDisturbController {
 
         if (!manager.isNotificationPolicyAccessGranted) {
             Log.w(TAG, "Acesso à política de Não Perturbe não concedido")
-            // Mantém a posse persistida caso seja necessário restaurar o estado mais tarde.
             return
         }
 
         if (connected && enabled) {
             val current = manager.currentInterruptionFilter
-
             if (ownsDnd) {
-                // Se o filtro mudou enquanto conectado, respeita a alteração externa/manual.
-                if (current != NotificationManager.INTERRUPTION_FILTER_NONE) {
+                // Se o filtro mudou para algo que não é o nosso "Somente alarmes",
+                // respeita a alteração externa/manual.
+                if (current != NotificationManager.INTERRUPTION_FILTER_ALARMS) {
                     clearOwnership(prefs)
                 }
                 return
             }
-
             // Não substitui PRIORITY, ALARMS, NONE ou qualquer outro estado já ativo.
             if (current != NotificationManager.INTERRUPTION_FILTER_ALL) {
                 Log.i(TAG, "Modo Não Perturbe já ativo antes da conexão; mantendo-o")
@@ -69,24 +76,22 @@ object DoNotDisturbController {
             }
 
             try {
-                manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
-                Log.i(TAG, "Não Perturbe ativado temporariamente pela conexão do controle")
+                manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
+                Log.i(TAG, "Não Perturbe parcial ativado (notificações/ligações silenciosas; alarmes/mídia ativos)")
             } catch (e: Exception) {
                 clearOwnership(prefs)
-                Log.w(TAG, "Falha ao ativar Não Perturbe", e)
+                Log.w(TAG, "Falha ao ativar Não Perturbe parcial", e)
             }
             return
         }
 
         if (!ownsDnd) return
-
         val current = manager.currentInterruptionFilter
-        if (current == NotificationManager.INTERRUPTION_FILTER_NONE ||
+        if (current == NotificationManager.INTERRUPTION_FILTER_ALARMS ||
+            current == NotificationManager.INTERRUPTION_FILTER_NONE ||
             current == NotificationManager.INTERRUPTION_FILTER_ALL
         ) {
             try {
-                // ALL também é seguro aqui: a chamada anterior pode ainda estar a caminho do
-                // serviço de notificações quando o controle desconecta rapidamente.
                 manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
                 clearOwnership(prefs)
                 Log.i(TAG, "Não Perturbe temporário desativado após desconectar o controle")
@@ -105,6 +110,6 @@ object DoNotDisturbController {
             ?: throw IllegalStateException("NotificationManager indisponível")
 
     private fun clearOwnership(prefs: android.content.SharedPreferences) {
-        prefs.edit().remove(KEY_OWNED).commit()
+        prefs.edit(commit = true) { remove(KEY_OWNED) }
     }
 }

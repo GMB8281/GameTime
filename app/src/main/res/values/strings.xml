@@ -13,6 +13,7 @@
     <string name="settings_title">Configurações</string>
     <string name="section_controls">Controles</string>
     <string name="section_interface">Interface</string>
+    <string name="section_overlay">Overlay</string>
     <string name="section_rotation">Rotação</string>
     <string name="section_screen">Tela</string>
     <string name="section_power_modes">Modos de energia</string>
@@ -30,12 +31,10 @@
     <string name="setting_dnd_connect_title">Não Perturbe ao conectar o controle</string>
     <string name="setting_dnd_connect_summary">Ativa o Não Perturbe durante a conexão e o desativa ao desconectar. Se outro modo já estiver ativo, ele será mantido. Requer acesso à política de Não Perturbe.</string>
     <string name="dnd_permission_denied">Permita que o GameTime controle o modo Não Perturbe nas configurações do Android.</string>
-
     <string-array name="connect_actions">
         <item>@string/action_open_app</item>
         <item>@string/action_none</item>
     </string-array>
-
     <string-array name="disconnect_actions">
         <item>@string/action_close_games</item>
         <item>@string/action_none</item>
@@ -44,6 +43,33 @@
     <!-- Configurações: interface -->
     <string name="setting_labels_landscape_title">Nomes dos ícones na horizontal</string>
     <string name="setting_labels_landscape_summary">Mostra o nome dos apps abaixo dos ícones com a tela na horizontal. Ao desativar, a grade fica só com ícones e ganha mais colunas.</string>
+
+    <!-- Configurações: overlay sobre jogos -->
+    <string name="overlay_section_description">Requer root. Com o controle conectado, o GameTime vira o launcher padrão e o botão Home escolhido abre o overlay por cima do jogo. Ao desconectar, o launcher anterior é restaurado.</string>
+    <string name="setting_overlay_title">Overlay sobre jogos</string>
+    <string name="setting_overlay_summary">Acione um overlay ao pressionar o botão home do gamepad</string>
+    <string name="setting_home_button_title">Botão Home do controle</string>
+    <string name="home_button_summary_format">Botão atual: %1$s</string>
+    <string name="home_button_dialog_title">Definir botão Home</string>
+    <string name="home_button_dialog_message">Pressione no controle o botão que será o Home. Ele abrirá o overlay por cima dos jogos. Voltar cancela.</string>
+    <string name="home_button_reset">Restaurar padrão</string>
+    <string name="home_button_saved_format">Botão Home: %1$s</string>
+    <string name="launcher_switch_failed">Não foi possível definir o GameTime como launcher</string>
+    <string name="launcher_restore_failed">Não foi possível restaurar o launcher anterior</string>
+    <string name="choose_other_launcher">Por favor, escolha outro launcher.</string>
+    <string name="accessibility_enable_failed">Ative o serviço \"GameTime — botão Home do controle\" nas configurações de acessibilidade</string>
+    <string name="overlay_permission_failed">Não foi possível conceder a permissão de sobreposição de tela</string>
+    <string name="accessibility_service_label">GameTime — botão Home do controle</string>
+    <string name="accessibility_service_description">Intercepta o botão Home escolhido no controle para abrir o overlay do GameTime por cima dos jogos enquanto o controle estiver conectado. Também identifica o app em primeiro plano para oferecer o fechamento dele no overlay.</string>
+
+    <!-- Overlay (XMB) -->
+    <string name="overlay_current_app_format">Em execução: %1$s</string>
+    <string name="overlay_no_app">Nenhum app em execução</string>
+    <string name="overlay_resume">Voltar ao jogo</string>
+    <string name="overlay_close">Fechar overlay</string>
+    <string name="overlay_close_app">Fechar app atual</string>
+    <string name="overlay_close_failed">Não foi possível fechar o app atual</string>
+    <string name="overlay_hint">←/→ navegar • A abrir • B voltar • Home fecha</string>
 
     <!-- Configurações: rotação -->
     <string name="rotation_section_description">Define como a tela gira enquanto o controle Bluetooth estiver conectado.</string>

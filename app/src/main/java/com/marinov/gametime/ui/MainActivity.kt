@@ -22,24 +22,24 @@ import com.marinov.gametime.logic.bluetooth.ControllerService
 import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
 import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
+import com.marinov.gametime.logic.overlay.ForegroundAppTracker
+import com.marinov.gametime.logic.overlay.OverlayLauncherCoordinator
 import com.marinov.gametime.logic.root.RootAvailability
 import com.marinov.gametime.ui.common.ScrollResettable
 import com.marinov.gametime.ui.common.UiUtils
 import com.marinov.gametime.ui.common.applyControllerOrientationEarly
 import com.marinov.gametime.ui.common.bindControllerOrientation
 import com.marinov.gametime.ui.home.HomeFragment
+import com.marinov.gametime.ui.overlay.GameOverlayController
 import com.marinov.gametime.ui.settings.SettingsFragment
 import com.marinov.gametime.ui.shortcuts.ShortcutsFragment
 
 class MainActivity : AppCompatActivity() {
-
     companion object {
         private const val KEY_SELECTED_SECTION = "selected_section"
-
         private const val TAG_HOME = "section_home"
         private const val TAG_SHORTCUTS = "section_shortcuts"
         private const val TAG_SETTINGS = "section_settings"
-
         private const val ROOT_REQUEST_MIN_INTERVAL_MS = 3000L
     }
 
@@ -47,7 +47,6 @@ class MainActivity : AppCompatActivity() {
 
     /** Seção visível; usada para saber se a troca de aba é real (e só então voltar ao topo). */
     private var currentSectionTag: String? = null
-
     private var lastRootRequestAt = 0L
     private var writeSettingsRequestStarted = false
 
@@ -60,6 +59,7 @@ class MainActivity : AppCompatActivity() {
             }
             SystemRotationCoordinator.refresh()
             DoNotDisturbCoordinator.refresh()
+            OverlayLauncherCoordinator.refresh()
             requestRootSilently()
         }
 
@@ -83,50 +83,38 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Antes do super: a orientação entra em vigor antes de a janela existir (sem "pulo").
         applyControllerOrientationEarly()
-
         super.onCreate(savedInstanceState)
-
         bindControllerOrientation()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             enableEdgeToEdge()
         }
         setContentView(R.layout.activity_main)
-
         UiUtils.applySystemBarInsets(
             findViewById(R.id.main_root),
             applyInsetsAsPadding = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         )
-
         val restoredId = savedInstanceState?.getInt(KEY_SELECTED_SECTION) ?: R.id.nav_home
-
         // Recriação (rotação/retorno de outra Activity) NÃO zera o scroll: só a troca de aba.
         currentSectionTag = if (savedInstanceState != null) tagFor(restoredId) else null
-
         // BottomNavigationView (retrato) ou NavigationRailView (paisagem/tablet)
         navigationBar = findViewById(R.id.navigation_bar)
-
         navigationBar.setOnItemSelectedListener { item ->
             showSection(item.itemId)
             true
         }
-
         navigationBar.selectedItemId = restoredId
-
         ContextCompat.registerReceiver(
             this,
             closeAppReceiver,
             IntentFilter(GameTimeActions.ACTION_CLOSE_APP),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-
         ControllerService.start(this)
-
         if (savedInstanceState == null) startOnboarding()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-
         // Reabertura do app via launcher: revalida a permissão especial e o acesso root.
         writeSettingsRequestStarted = false
         ensureWriteSettingsPermission()
@@ -134,8 +122,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Estamos em primeiro plano: o overlay não deve ficar por cima do nosso app,
+        // e o rastreador precisa saber que o "app atual" somos nós (Home não faz nada aqui).
+        GameOverlayController.dismiss()
+        ForegroundAppTracker.update(packageName)
         SystemRotationCoordinator.refresh()
         DoNotDisturbCoordinator.refresh()
+        OverlayLauncherCoordinator.refresh()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -148,7 +141,6 @@ class MainActivity : AppCompatActivity() {
             unregisterReceiver(closeAppReceiver)
         } catch (_: Exception) {
         }
-
         super.onDestroy()
     }
 
@@ -164,23 +156,17 @@ class MainActivity : AppCompatActivity() {
         val tag = tagFor(itemId)
         val sectionChanged = tag != currentSectionTag
         currentSectionTag = tag
-
         val fm = supportFragmentManager
         val tx = fm.beginTransaction()
-
         tx.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_FADE)
-
         for (t in listOf(TAG_HOME, TAG_SHORTCUTS, TAG_SETTINGS)) {
             val fragment = fm.findFragmentByTag(t) ?: continue
             if (t == tag) tx.show(fragment) else tx.hide(fragment)
         }
-
         if (fm.findFragmentByTag(tag) == null) {
             tx.add(R.id.nav_host_container, createFragment(tag), tag)
         }
-
         tx.commit()
-
         // Trocar de seção sempre começa no topo. Voltar do picker (mesma seção) mantém a posição.
         if (sectionChanged) {
             (fm.findFragmentByTag(tag) as? ScrollResettable)?.resetScrollToTop()
@@ -223,13 +209,12 @@ class MainActivity : AppCompatActivity() {
         if (BrightnessController.canWriteSettings(this)) {
             SystemRotationCoordinator.refresh()
             DoNotDisturbCoordinator.refresh()
+            OverlayLauncherCoordinator.refresh()
             requestRootSilently()
             return
         }
-
         if (writeSettingsRequestStarted) return
         writeSettingsRequestStarted = true
-
         try {
             writeSettingsPermissionLauncher.launch(BrightnessController.writeSettingsIntent(this))
         } catch (e: Exception) {
@@ -246,11 +231,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestRootSilently() {
         val now = System.currentTimeMillis()
-
         // Evita pedido duplicado quando o onboarding e o resultado de permissão
         // chegam quase ao mesmo tempo.
         if (now - lastRootRequestAt < ROOT_REQUEST_MIN_INTERVAL_MS) return
-
         lastRootRequestAt = now
         RootAvailability.refresh(force = true)
     }

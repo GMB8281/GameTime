@@ -3,6 +3,7 @@ package com.marinov.gametime.logic.settings
 import android.content.Context
 import android.content.SharedPreferences
 import com.marinov.gametime.logic.display.ScreenBrightness
+import com.marinov.gametime.logic.overlay.HomeKeys
 import com.marinov.gametime.logic.power.PowerMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,35 +18,33 @@ data class ControllerSettings(
     val controllerName: String? = null,
     val onConnect: ConnectAction = ConnectAction.OPEN_APP,
     val onDisconnect: DisconnectAction = DisconnectAction.CLOSE_GAMES,
-
     /** Interface: mostrar o nome dos apps abaixo dos ícones quando a tela está na horizontal. */
     val showLabelsInLandscape: Boolean = true,
-
     /** Rotação: girar o próprio GameTime para a horizontal com o controle conectado (padrão ON). */
     val forceLandscapeApp: Boolean = true,
-
     /** Rotação: travar o dispositivo inteiro na horizontal com o controle conectado (padrão ON). */
     val forceLandscapeSystem: Boolean = true,
-
     /** Ativa Não Perturbe temporariamente quando o controle conecta (opt-in). */
     val autoDoNotDisturb: Boolean = false,
-
     /** Modos de energia (perfis do SmartPack) aplicados nos eventos do controle. */
     val powerModeOnConnect: PowerMode? = null,
     val powerModeOnDisconnect: PowerMode? = null,
-
     /** Brilho da tela nos eventos do controle (null = não alterar). */
     val brightnessOnConnect: ScreenBrightness? = null,
-    val brightnessOnDisconnect: ScreenBrightness? = null
+    val brightnessOnDisconnect: ScreenBrightness? = null,
+    /** Overlay sobre jogos: vira launcher + intercepta o botão Home com o controle conectado. */
+    val overlayEnabled: Boolean = false,
+    /** Botão Home do controle ATUAL (resolvido do mapa por MAC; padrão BUTTON_MODE). */
+    val homeButtonKeyCode: Int = HomeKeys.DEFAULT
 )
 
 /**
- * Preferências do app (controle, ações, interface, rotação, energia e brilho).
+ * Preferências do app (controle, ações, interface, rotação, energia, brilho e overlay).
+ * O botão Home é guardado POR CONTROLE (mapa MAC → keyCode em JSON); ao trocar o
+ * controle monitorado, o valor exibido/usado muda automaticamente.
  */
 object SettingsRepository {
-
     private const val PREFS = "gametime_settings"
-
     private const val KEY_MAC = "controller_mac"
     private const val KEY_NAME = "controller_name"
     private const val KEY_ON_CONNECT = "on_connect"
@@ -58,25 +57,29 @@ object SettingsRepository {
     private const val KEY_POWER_DISCONNECT = "power_mode_disconnect"
     private const val KEY_BRIGHTNESS_CONNECT = "brightness_connect"
     private const val KEY_BRIGHTNESS_DISCONNECT = "brightness_disconnect"
+    private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+    private const val KEY_HOME_BUTTONS = "home_button_by_controller"
 
     @Volatile
     private var initialized = false
-
     private lateinit var prefs: SharedPreferences
+
+    /** MAC (ou "*" sem controle) → keyCode do botão Home. */
+    private val homeButtons = mutableMapOf<String, Int>()
 
     private val _settings = MutableStateFlow(ControllerSettings())
     val settings: StateFlow<ControllerSettings> = _settings.asStateFlow()
 
     fun init(context: Context) {
         if (initialized) return
-
         synchronized(this) {
             if (initialized) return
-
             prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
+            homeButtons.clear()
+            homeButtons.putAll(readHomeButtons())
+            val mac = prefs.getString(KEY_MAC, null)
             _settings.value = ControllerSettings(
-                controllerMac = prefs.getString(KEY_MAC, null),
+                controllerMac = mac,
                 controllerName = prefs.getString(KEY_NAME, null),
                 onConnect = runCatching {
                     ConnectAction.valueOf(prefs.getString(KEY_ON_CONNECT, null) ?: "")
@@ -91,15 +94,22 @@ object SettingsRepository {
                 powerModeOnConnect = readPowerMode(KEY_POWER_CONNECT),
                 powerModeOnDisconnect = readPowerMode(KEY_POWER_DISCONNECT),
                 brightnessOnConnect = readBrightness(KEY_BRIGHTNESS_CONNECT),
-                brightnessOnDisconnect = readBrightness(KEY_BRIGHTNESS_DISCONNECT)
+                brightnessOnDisconnect = readBrightness(KEY_BRIGHTNESS_DISCONNECT),
+                overlayEnabled = prefs.getBoolean(KEY_OVERLAY_ENABLED, false),
+                homeButtonKeyCode = homeKeyFor(mac)
             )
-
             initialized = true
         }
     }
 
     fun setController(name: String?, mac: String?) =
-        update { it.copy(controllerName = name, controllerMac = mac) }
+        update {
+            it.copy(
+                controllerName = name,
+                controllerMac = mac,
+                homeButtonKeyCode = homeKeyFor(mac)
+            )
+        }
 
     fun setOnConnect(action: ConnectAction) =
         update { it.copy(onConnect = action) }
@@ -131,10 +141,26 @@ object SettingsRepository {
     fun setBrightnessOnDisconnect(value: ScreenBrightness?) =
         update { it.copy(brightnessOnDisconnect = value) }
 
+    fun setOverlayEnabled(enabled: Boolean) =
+        update { it.copy(overlayEnabled = enabled) }
+
+    /** Salva o botão Home para o controle atual (ou no slot global se não houver controle). */
+    fun setHomeButtonKeyCode(keyCode: Int) {
+        synchronized(this) {
+            val slot = _settings.value.controllerMac ?: HomeKeys.FALLBACK_SLOT
+            homeButtons[slot] = keyCode
+        }
+        update { it.copy(homeButtonKeyCode = homeKeyFor(it.controllerMac)) }
+    }
+
+    private fun homeKeyFor(mac: String?): Int =
+        homeButtons[mac ?: HomeKeys.FALLBACK_SLOT]
+            ?: homeButtons[HomeKeys.FALLBACK_SLOT]
+            ?: HomeKeys.DEFAULT
+
     private fun update(transform: (ControllerSettings) -> ControllerSettings) {
         val new = transform(_settings.value)
         _settings.value = new
-
         prefs.edit()
             .putString(KEY_MAC, new.controllerMac)
             .putString(KEY_NAME, new.controllerName)
@@ -148,7 +174,31 @@ object SettingsRepository {
             .putString(KEY_POWER_DISCONNECT, writePowerMode(new.powerModeOnDisconnect))
             .putString(KEY_BRIGHTNESS_CONNECT, writeBrightness(new.brightnessOnConnect))
             .putString(KEY_BRIGHTNESS_DISCONNECT, writeBrightness(new.brightnessOnDisconnect))
+            .putBoolean(KEY_OVERLAY_ENABLED, new.overlayEnabled)
+            .putString(KEY_HOME_BUTTONS, writeHomeButtons())
             .apply()
+    }
+
+    // ---- Botão Home por controle (JSON em SharedPreferences) ----
+
+    private fun readHomeButtons(): Map<String, Int> {
+        val raw = prefs.getString(KEY_HOME_BUTTONS, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<String, Int>()
+            obj.keys().forEach { key -> result[key] = obj.optInt(key, HomeKeys.DEFAULT) }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun writeHomeButtons(): String {
+        val obj = JSONObject()
+        synchronized(this) {
+            homeButtons.forEach { (key, value) -> obj.put(key, value) }
+        }
+        return obj.toString()
     }
 
     // ---- Modos de energia (JSON em SharedPreferences) ----
@@ -156,11 +206,9 @@ object SettingsRepository {
     private fun readPowerMode(key: String): PowerMode? {
         val raw = prefs.getString(key, null)
         if (raw.isNullOrEmpty()) return null
-
         return try {
             val obj = JSONObject(raw)
             val message = obj.optString("message")
-
             if (message.isEmpty()) {
                 null
             } else {
@@ -177,7 +225,6 @@ object SettingsRepository {
 
     private fun writePowerMode(mode: PowerMode?): String? {
         if (mode == null) return null
-
         return JSONObject()
             .put("blurb", mode.blurb)
             .put("message", mode.message)
@@ -190,7 +237,6 @@ object SettingsRepository {
     private fun readBrightness(key: String): ScreenBrightness? {
         val raw = prefs.getString(key, null)
         if (raw.isNullOrEmpty()) return null
-
         return try {
             val obj = JSONObject(raw)
             ScreenBrightness(
@@ -204,7 +250,6 @@ object SettingsRepository {
 
     private fun writeBrightness(value: ScreenBrightness?): String? {
         if (value == null) return null
-
         return JSONObject()
             .put("auto", value.auto)
             .put("level", value.levelPercent)
