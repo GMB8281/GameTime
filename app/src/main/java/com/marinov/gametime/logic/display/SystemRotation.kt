@@ -6,7 +6,6 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
-import com.marinov.gametime.logic.root.RootShell
 
 /** Estado de rotação do sistema (rotação automática + rotação escolhida pelo usuário). */
 data class RotationState(val autoRotate: Boolean, val userRotation: Int)
@@ -17,7 +16,7 @@ data class RotationState(val autoRotate: Boolean, val userRotation: Int)
  * O estado anterior é guardado em disco e devolvido ao desconectar o controle — inclusive
  * se o processo tiver sido reiniciado nesse meio tempo.
  *
- * Escrita: WRITE_SETTINGS concedido → Settings.System; senão → root (`settings put system`).
+ * Escrita exclusivamente via Settings.System, com a permissão especial WRITE_SETTINGS.
  * Todas as chamadas de escrita devem rodar fora da main thread.
  */
 object SystemRotation {
@@ -28,10 +27,6 @@ object SystemRotation {
     private const val KEY_HAS_BACKUP = "has_backup"
     private const val KEY_BACKUP_AUTO = "backup_auto"
     private const val KEY_BACKUP_ROTATION = "backup_rotation"
-
-    private const val CMD_ACCELEROMETER = "accelerometer_rotation"
-    private const val CMD_USER_ROTATION = "user_rotation"
-    private const val ROOT_WRITE_TIMEOUT_SECONDS = 10L
 
     fun canWrite(context: Context): Boolean = try {
         Settings.System.canWrite(context)
@@ -65,6 +60,11 @@ object SystemRotation {
      */
     @Synchronized
     fun forceLandscape(context: Context): Boolean {
+        if (!canWrite(context)) {
+            Log.w(TAG, "Trava horizontal não aplicada: permissão WRITE_SETTINGS não concedida")
+            return false
+        }
+
         val prefs = prefs(context)
         if (!prefs.getBoolean(KEY_HAS_BACKUP, false)) {
             val current = read(context)
@@ -145,44 +145,23 @@ object SystemRotation {
     }
 
     private fun write(context: Context, state: RotationState): Boolean {
+        if (!canWrite(context)) return false
+
         val auto = if (state.autoRotate) 1 else 0
         val rotation = state.userRotation.coerceIn(0, 3)
         val resolver = context.contentResolver
 
-        if (canWrite(context)) {
-            try {
-                // A ordem importa: sem desligar o sensor, user_rotation é ignorado.
-                Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, auto)
-                Settings.System.putInt(resolver, Settings.System.USER_ROTATION, rotation)
+        return try {
+            // A ordem importa: sem desligar o sensor, user_rotation é ignorado.
+            Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, auto)
+            Settings.System.putInt(resolver, Settings.System.USER_ROTATION, rotation)
 
-                val applied =
-                    Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION) == auto &&
-                            Settings.System.getInt(resolver, Settings.System.USER_ROTATION) == rotation
-                if (applied) return true
-            } catch (e: Exception) {
-                Log.w(TAG, "Escrita direta da rotação falhou", e)
-            }
+            Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION) == auto &&
+                    Settings.System.getInt(resolver, Settings.System.USER_ROTATION) == rotation
+        } catch (e: Exception) {
+            Log.w(TAG, "Escrita da rotação via Settings.System falhou", e)
+            false
         }
-
-        // Não depende apenas do exit code do último comando: os dois writes e as leituras de
-        // confirmação precisam funcionar. Assim não reportamos sucesso parcial como trava aplicada.
-        if (RootShell.isRootAvailable()) {
-            val command = "settings put system $CMD_ACCELEROMETER $auto" +
-                    " && settings put system $CMD_USER_ROTATION $rotation" +
-                    " && [ \"\$(settings get system $CMD_ACCELEROMETER)\" = \"$auto\" ]" +
-                    " && [ \"\$(settings get system $CMD_USER_ROTATION)\" = \"$rotation\" ]"
-
-            val result = RootShell.exec(
-                commands = listOf(command),
-                timeoutSeconds = ROOT_WRITE_TIMEOUT_SECONDS
-            )
-            if (!result.success) {
-                Log.w(TAG, "Escrita da rotação via root falhou: ${result.output.trim()}")
-            }
-            return result.success
-        }
-
-        return false
     }
 
     private fun prefs(context: Context) =

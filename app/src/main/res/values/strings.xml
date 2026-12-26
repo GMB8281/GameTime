@@ -27,6 +27,9 @@
     <string name="action_close_games_no_root">Ir para a tela inicial e fechar app</string>
     <string name="action_none">Não fazer nada</string>
     <string name="controller_none_option">Nenhum (desativar)</string>
+    <string name="setting_dnd_connect_title">Não Perturbe ao conectar o controle</string>
+    <string name="setting_dnd_connect_summary">Ativa o Não Perturbe durante a conexão e o desativa ao desconectar. Se outro modo já estiver ativo, ele será mantido. Requer acesso à política de Não Perturbe.</string>
+    <string name="dnd_permission_denied">Permita que o GameTime controle o modo Não Perturbe nas configurações do Android.</string>
 
     <string-array name="connect_actions">
         <item>@string/action_open_app</item>
@@ -52,7 +55,7 @@
     <string name="rotation_restore_failed">Não foi possível restaurar a rotação do sistema</string>
 
     <!-- Configurações: brilho da tela -->
-    <string name="screen_section_description">Define o brilho da tela do sistema quando o controle conecta ou desconecta. Requer permissão para modificar as configurações do sistema ou acesso root.</string>
+    <string name="screen_section_description">Define o brilho da tela do sistema quando o controle conecta ou desconecta. Requer a permissão para modificar as configurações do sistema.</string>
     <string name="setting_brightness_connect_title">Brilho ao conectar o controle</string>
     <string name="setting_brightness_disconnect_title">Brilho ao desconectar o controle</string>
     <string name="brightness_summary_none">Não alterar</string>
@@ -66,7 +69,7 @@
     <string name="brightness_dont_change">Não alterar</string>
     <string name="save">Salvar</string>
     <string name="write_settings_title">Permissão necessária</string>
-    <string name="write_settings_message">Para alterar o brilho e a rotação, permita que o GameTime modifique as configurações do sistema. Com acesso root concedido, essa permissão não é necessária.</string>
+    <string name="write_settings_message">Para alterar o brilho e a rotação do dispositivo, permita que o GameTime modifique as configurações do sistema.</string>
     <string name="write_settings_open">Abrir configurações</string>
     <string name="write_settings_denied">Sem permissão para modificar as configurações do sistema</string>
     <string name="brightness_apply_failed">Não foi possível alterar o brilho da tela</string>

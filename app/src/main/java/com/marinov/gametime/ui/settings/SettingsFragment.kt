@@ -26,6 +26,9 @@ import com.marinov.gametime.logic.bluetooth.ControllerState
 import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.ScreenBrightness
 import com.marinov.gametime.logic.display.SystemRotation
+import com.marinov.gametime.logic.display.SystemRotationCoordinator
+import com.marinov.gametime.logic.notifications.DoNotDisturbController
+import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
 import com.marinov.gametime.logic.power.PowerMode
 import com.marinov.gametime.logic.power.SmartPack
 import com.marinov.gametime.logic.root.RootAvailability
@@ -58,11 +61,9 @@ class SettingsFragment : Fragment(), ScrollResettable {
     private var disconnectSummary: TextView? = null
 
     private var labelsSwitch: MaterialSwitch? = null
+    private var dndSwitch: MaterialSwitch? = null
     private var rotationAppSwitch: MaterialSwitch? = null
     private var rotationSystemSwitch: MaterialSwitch? = null
-
-    private var rotationSystemContainer: View? = null
-    private var screenSection: View? = null
 
     private var brightnessConnectSummary: TextView? = null
     private var brightnessDisconnectSummary: TextView? = null
@@ -87,7 +88,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
             else UiUtils.toast(requireContext(), getString(R.string.bluetooth_still_disabled))
         }
 
-    /** Mantido por compatibilidade com estado salvo antigo. */
+    /** Retoma a configuração de brilho/rotação após voltar da tela de permissão. */
     private val writeSettingsLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             val slot = pendingBrightnessSlot
@@ -97,7 +98,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
 
             if (!isAdded) return@registerForActivityResult
 
-            val granted = SystemRotation.canWrite(requireContext())
+            val granted = BrightnessController.canWriteSettings(requireContext())
 
             when {
                 slot != null -> {
@@ -112,6 +113,24 @@ class SettingsFragment : Fragment(), ScrollResettable {
                         UiUtils.toast(requireContext(), getString(R.string.write_settings_denied))
                     }
                 }
+            }
+
+            if (granted) {
+                SystemRotationCoordinator.refresh()
+                DoNotDisturbCoordinator.refresh()
+            }
+        }
+
+    private val dndPolicyLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (!isAdded) return@registerForActivityResult
+
+            if (DoNotDisturbController.hasPolicyAccess(requireContext())) {
+                SettingsRepository.setAutoDoNotDisturb(true)
+                DoNotDisturbCoordinator.refresh()
+            } else {
+                SettingsRepository.setAutoDoNotDisturb(false)
+                UiUtils.toast(requireContext(), getString(R.string.dnd_permission_denied))
             }
         }
 
@@ -161,11 +180,9 @@ class SettingsFragment : Fragment(), ScrollResettable {
         disconnectSummary = view.findViewById(R.id.setting_on_disconnect_summary)
 
         labelsSwitch = view.findViewById(R.id.setting_labels_landscape_switch)
+        dndSwitch = view.findViewById(R.id.setting_dnd_connect_switch)
         rotationAppSwitch = view.findViewById(R.id.setting_rotation_app_switch)
         rotationSystemSwitch = view.findViewById(R.id.setting_rotation_system_switch)
-
-        rotationSystemContainer = view.findViewById(R.id.setting_rotation_system_container)
-        screenSection = view.findViewById(R.id.screen_section)
 
         brightnessConnectSummary = view.findViewById(R.id.setting_brightness_connect_summary)
         brightnessDisconnectSummary = view.findViewById(R.id.setting_brightness_disconnect_summary)
@@ -177,6 +194,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
         view.findViewById<View>(R.id.setting_controller).setOnClickListener { onControllerClicked() }
         view.findViewById<View>(R.id.setting_on_connect).setOnClickListener { onConnectClicked() }
         view.findViewById<View>(R.id.setting_on_disconnect).setOnClickListener { onDisconnectClicked() }
+        view.findViewById<View>(R.id.setting_dnd_connect).setOnClickListener { onDndClicked() }
         view.findViewById<View>(R.id.setting_labels_landscape).setOnClickListener { onLabelsClicked() }
         view.findViewById<View>(R.id.setting_rotation_app).setOnClickListener { onAppRotationClicked() }
         view.findViewById<View>(R.id.setting_rotation_system).setOnClickListener { onSystemRotationClicked() }
@@ -198,7 +216,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
         }
 
         refreshPowerSection()
-        applyRootVisibility(RootAvailability.isAvailable)
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -209,7 +226,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
                     Pair(settings, rootAvailable)
                 }.collect { (settings, rootAvailable) ->
                     render(settings, rootAvailable)
-                    applyRootVisibility(rootAvailable)
                 }
             }
         }
@@ -223,6 +239,8 @@ class SettingsFragment : Fragment(), ScrollResettable {
     override fun onResume() {
         super.onResume()
         refreshPowerSection()
+        DoNotDisturbCoordinator.refresh()
+        SystemRotationCoordinator.refresh()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
@@ -246,11 +264,9 @@ class SettingsFragment : Fragment(), ScrollResettable {
         disconnectSummary = null
 
         labelsSwitch = null
+        dndSwitch = null
         rotationAppSwitch = null
         rotationSystemSwitch = null
-
-        rotationSystemContainer = null
-        screenSection = null
 
         brightnessConnectSummary = null
         brightnessDisconnectSummary = null
@@ -286,6 +302,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
         }
 
         labelsSwitch?.isChecked = settings.showLabelsInLandscape
+        dndSwitch?.isChecked = settings.autoDoNotDisturb
         rotationAppSwitch?.isChecked = settings.forceLandscapeApp
         rotationSystemSwitch?.isChecked = settings.forceLandscapeSystem
 
@@ -297,13 +314,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
 
         powerDisconnectSummary?.text = settings.powerModeOnDisconnect?.displayName
             ?: getString(R.string.power_mode_none_summary)
-    }
-
-    private fun applyRootVisibility(rootAvailable: Boolean) {
-        val visibility = if (rootAvailable) View.VISIBLE else View.GONE
-
-        rotationSystemContainer?.visibility = visibility
-        screenSection?.visibility = visibility
     }
 
     // ---- Controle ----
@@ -436,6 +446,31 @@ class SettingsFragment : Fragment(), ScrollResettable {
             .show()
     }
 
+    // ---- Não Perturbe ----
+
+    private fun onDndClicked() {
+        val enabled = !SettingsRepository.settings.value.autoDoNotDisturb
+        val context = requireContext()
+
+        if (!enabled) {
+            SettingsRepository.setAutoDoNotDisturb(false)
+            DoNotDisturbCoordinator.refresh()
+            return
+        }
+
+        if (DoNotDisturbController.hasPolicyAccess(context)) {
+            SettingsRepository.setAutoDoNotDisturb(true)
+            DoNotDisturbCoordinator.refresh()
+            return
+        }
+
+        try {
+            dndPolicyLauncher.launch(DoNotDisturbController.policyAccessIntent())
+        } catch (_: Exception) {
+            UiUtils.toast(context, getString(R.string.dnd_permission_denied))
+        }
+    }
+
     // ---- Interface ----
 
     private fun onLabelsClicked() {
@@ -453,16 +488,20 @@ class SettingsFragment : Fragment(), ScrollResettable {
         rotationAppSwitch?.isChecked = enabled
     }
 
-    /** Sistema inteiro: somente com root disponível. */
+    /** Sistema inteiro: requer WRITE_SETTINGS, não root. */
     private fun onSystemRotationClicked() {
-        if (!RootAvailability.isAvailable) return
-
         if (SettingsRepository.settings.value.forceLandscapeSystem) {
             SettingsRepository.setForceLandscapeSystem(false)
             rotationSystemSwitch?.isChecked = false
 
             // Se estava travado agora, devolve a rotação imediatamente.
             restoreSystemRotationNow()
+            return
+        }
+
+        if (!BrightnessController.canWriteSettings(requireContext())) {
+            pendingRotationEnable = true
+            launchWriteSettingsSettings()
             return
         }
 
@@ -531,10 +570,23 @@ class SettingsFragment : Fragment(), ScrollResettable {
         }
     }
 
-    /** Somente com root disponível. */
+    /** Brilho do sistema: requer WRITE_SETTINGS, não root. */
     private fun onBrightnessClicked(slot: BrightnessSlot) {
-        if (!RootAvailability.isAvailable) return
+        if (!BrightnessController.canWriteSettings(requireContext())) {
+            pendingBrightnessSlot = slot
+            launchWriteSettingsSettings()
+            return
+        }
         showBrightnessDialog(slot)
+    }
+
+    private fun launchWriteSettingsSettings() {
+        try {
+            writeSettingsLauncher.launch(BrightnessController.writeSettingsIntent(requireContext()))
+        } catch (_: Exception) {
+            clearPendingWrite()
+            UiUtils.toast(requireContext(), getString(R.string.write_settings_denied))
+        }
     }
 
     /** Pop-up com slider + caixa de seleção de brilho automático. */
@@ -593,7 +645,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
             .show()
     }
 
-    // ---- WRITE_SETTINGS (mantido por compatibilidade com estado salvo antigo) ----
+    // ---- Permissão WRITE_SETTINGS ----
 
     private fun clearPendingWrite() {
         pendingBrightnessSlot = null

@@ -19,6 +19,9 @@ import com.marinov.gametime.R
 import com.marinov.gametime.logic.actions.GameTimeActions
 import com.marinov.gametime.logic.bluetooth.BluetoothUtils
 import com.marinov.gametime.logic.bluetooth.ControllerService
+import com.marinov.gametime.logic.display.BrightnessController
+import com.marinov.gametime.logic.display.SystemRotationCoordinator
+import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
 import com.marinov.gametime.logic.root.RootAvailability
 import com.marinov.gametime.ui.common.ScrollResettable
 import com.marinov.gametime.ui.common.UiUtils
@@ -46,6 +49,19 @@ class MainActivity : AppCompatActivity() {
     private var currentSectionTag: String? = null
 
     private var lastRootRequestAt = 0L
+    private var writeSettingsRequestStarted = false
+
+    private val writeSettingsPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            writeSettingsRequestStarted = false
+            val granted = BrightnessController.canWriteSettings(this)
+            if (!granted) {
+                UiUtils.toast(this, getString(R.string.write_settings_denied))
+            }
+            SystemRotationCoordinator.refresh()
+            DoNotDisturbCoordinator.refresh()
+            requestRootSilently()
+        }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -55,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     private val bluetoothPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) ControllerService.start(this)
-            requestRootSilently()
+            ensureWriteSettingsPermission()
         }
 
     private val closeAppReceiver = object : BroadcastReceiver() {
@@ -111,9 +127,15 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
 
-        // Reabertura do app via launcher com a Activity já existente:
-        // pede root de novo (o usuário pode ter concedido root depois).
-        requestRootSilently()
+        // Reabertura do app via launcher: revalida a permissão especial e o acesso root.
+        writeSettingsRequestStarted = false
+        ensureWriteSettingsPermission()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SystemRotationCoordinator.refresh()
+        DoNotDisturbCoordinator.refresh()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -171,7 +193,7 @@ class MainActivity : AppCompatActivity() {
         else -> HomeFragment()
     }
 
-    // ---- Onboarding: notificações → bluetooth → root discreto ----
+    // ---- Onboarding: notificações → bluetooth → WRITE_SETTINGS → root ----
     // (Sem pedir isenção de bateria: restrito pela política da Play.
     //  Quem mantém o app vivo em segundo plano é o foreground service com notificação.)
 
@@ -192,6 +214,27 @@ class MainActivity : AppCompatActivity() {
             bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             ControllerService.start(this)
+            ensureWriteSettingsPermission()
+        }
+    }
+
+    /** Solicita a permissão especial no início do app, se ainda não estiver concedida. */
+    private fun ensureWriteSettingsPermission() {
+        if (BrightnessController.canWriteSettings(this)) {
+            SystemRotationCoordinator.refresh()
+            DoNotDisturbCoordinator.refresh()
+            requestRootSilently()
+            return
+        }
+
+        if (writeSettingsRequestStarted) return
+        writeSettingsRequestStarted = true
+
+        try {
+            writeSettingsPermissionLauncher.launch(BrightnessController.writeSettingsIntent(this))
+        } catch (e: Exception) {
+            writeSettingsRequestStarted = false
+            UiUtils.toast(this, getString(R.string.write_settings_denied))
             requestRootSilently()
         }
     }
@@ -199,7 +242,7 @@ class MainActivity : AppCompatActivity() {
     /**
      * Solicita root de maneira discreta, em segundo plano, sem popup do app.
      * O gerenciador de root (Magisk/KernelSU) pode mostrar o prompt dele — é o esperado.
-     * O resultado atualiza RootAvailability, que a UI usa para mostrar/ocultar as funções root.
+     * O resultado atualiza RootAvailability, usado para indicar ações que ainda exigem root.
      */
     private fun requestRootSilently() {
         val now = System.currentTimeMillis()

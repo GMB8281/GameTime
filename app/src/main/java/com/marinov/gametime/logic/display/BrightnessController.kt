@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
-import com.marinov.gametime.logic.root.RootShell
 
 /**
  * Brilho desejado para um evento do controle.
@@ -19,8 +18,7 @@ data class ScreenBrightness(
 
 /**
  * Aplica o brilho no sistema (Settings.System), como fazem os apps de automação:
- *  1) com WRITE_SETTINGS concedido → escrita direta;
- *  2) sem WRITE_SETTINGS → mesma escrita via root (`settings put system ...`).
+ * Requer a permissão especial WRITE_SETTINGS e usa exclusivamente Settings.System.
  * Escreve o valor inteiro (0..255) e o float (0..1) para cobrir Android 13+,
  * além do modo automático (screen_brightness_mode).
  * Todas as chamadas de aplicação devem rodar fora da main thread.
@@ -76,27 +74,18 @@ object BrightnessController {
         val value = (percent * MAX_INT_BRIGHTNESS / 100f).toInt().coerceIn(1, MAX_INT_BRIGHTNESS)
         val floatValue = value.toFloat() / MAX_INT_BRIGHTNESS
 
-        if (canWriteSettings(context) && writeWithSettingsApi(context, mode, value, floatValue)) {
-            Log.i(TAG, "Brilho aplicado (auto=${setting.auto}, $percent%)")
-            return true
+        if (!canWriteSettings(context)) {
+            Log.w(TAG, "Não foi possível aplicar o brilho: permissão WRITE_SETTINGS não concedida")
+            return false
         }
 
-        if (RootShell.isRootAvailable()) {
-            val result = RootShell.exec(
-                listOf(
-                    "settings put system $KEY_BRIGHTNESS_MODE $mode",
-                    "settings put system $KEY_BRIGHTNESS $value",
-                    "settings put system $KEY_BRIGHTNESS_FLOAT $floatValue"
-                )
-            )
-            if (result.success) {
-                Log.i(TAG, "Brilho aplicado via root (auto=${setting.auto}, $percent%)")
-                return true
-            }
+        if (!writeWithSettingsApi(context, mode, value, floatValue)) {
+            Log.w(TAG, "Não foi possível confirmar a escrita do brilho")
+            return false
         }
 
-        Log.w(TAG, "Não foi possível aplicar o brilho (sem WRITE_SETTINGS e sem root)")
-        return false
+        Log.i(TAG, "Brilho aplicado (auto=${setting.auto}, $percent%)")
+        return true
     }
 
     private fun writeWithSettingsApi(

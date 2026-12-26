@@ -14,7 +14,6 @@ import com.marinov.gametime.logic.actions.GameTimeActions
 import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.ScreenBrightness
-import com.marinov.gametime.logic.display.SystemRotation
 import com.marinov.gametime.logic.notifications.NotificationChannels
 import com.marinov.gametime.logic.power.PowerMode
 import com.marinov.gametime.logic.power.SmartPack
@@ -29,10 +28,9 @@ import kotlinx.coroutines.launch
 /**
  * Executa as ações configuradas para os eventos do controle.
  *
- * Sem root:
- * - Não tenta fechar jogos com force-stop.
- * - Não aplica brilho/rotação de sistema que dependam de root.
- * - No disconnect, tenta ir para a home e fecha o próprio GameTime.
+ * Root continua sendo usado apenas nas ações que realmente exigem privilégios elevados,
+ * como force-stop de jogos. Brilho e rotação usam WRITE_SETTINGS; Não Perturbe é
+ * reconciliado pelo DoNotDisturbCoordinator.
  */
 class ControllerEventReceiver : BroadcastReceiver() {
 
@@ -63,16 +61,9 @@ class ControllerEventReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             ControllerService.ACTION_CONTROLLER_CONNECTED -> {
-                // SystemRotation tenta primeiro WRITE_SETTINGS e só usa su se a autorização
-                // já estiver confirmada. Não bloqueamos a tentativa pelo cache de root: ele pode
-                // ainda estar sendo atualizado durante a primeira conexão.
-                if (settings.forceLandscapeSystem && !SystemRotation.forceLandscape(context)) {
-                    Log.w(TAG, "Trava horizontal pendente: root/WRITE_SETTINGS indisponível ou escrita falhou")
-                }
-
-                if (rootAvailable) {
-                    applyBrightness(context, settings.brightnessOnConnect)
-                }
+                // A rotação global é mantida pelo SystemRotationCoordinator.
+                // O brilho é aplicado aqui, sem depender de root.
+                applyBrightness(context, settings.brightnessOnConnect)
 
                 applyPowerMode(context, settings.powerModeOnConnect)
 
@@ -82,13 +73,8 @@ class ControllerEventReceiver : BroadcastReceiver() {
             }
 
             ControllerService.ACTION_CONTROLLER_DISCONNECTED -> {
-                // Restaura mesmo que a opção tenha sido desligada com o controle conectado,
-                // para o aparelho nunca ficar travado na horizontal.
-                SystemRotation.restoreIfNeeded(context)
-
-                if (rootAvailable) {
-                    applyBrightness(context, settings.brightnessOnDisconnect)
-                }
+                // A restauração da rotação também é feita pelo SystemRotationCoordinator.
+                applyBrightness(context, settings.brightnessOnDisconnect)
 
                 applyPowerMode(context, settings.powerModeOnDisconnect)
 

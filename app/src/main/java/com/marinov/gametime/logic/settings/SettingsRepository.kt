@@ -27,6 +27,9 @@ data class ControllerSettings(
     /** Rotação: travar o dispositivo inteiro na horizontal com o controle conectado (padrão ON). */
     val forceLandscapeSystem: Boolean = true,
 
+    /** Ativa Não Perturbe temporariamente quando o controle conecta (opt-in). */
+    val autoDoNotDisturb: Boolean = false,
+
     /** Modos de energia (perfis do SmartPack) aplicados nos eventos do controle. */
     val powerModeOnConnect: PowerMode? = null,
     val powerModeOnDisconnect: PowerMode? = null,
@@ -50,6 +53,7 @@ object SettingsRepository {
     private const val KEY_LABELS_LANDSCAPE = "labels_in_landscape"
     private const val KEY_FORCE_LANDSCAPE_APP = "force_landscape_app"
     private const val KEY_FORCE_LANDSCAPE_SYSTEM = "force_landscape_system"
+    private const val KEY_AUTO_DND = "auto_do_not_disturb"
     private const val KEY_POWER_CONNECT = "power_mode_connect"
     private const val KEY_POWER_DISCONNECT = "power_mode_disconnect"
     private const val KEY_BRIGHTNESS_CONNECT = "brightness_connect"
@@ -83,6 +87,7 @@ object SettingsRepository {
                 showLabelsInLandscape = prefs.getBoolean(KEY_LABELS_LANDSCAPE, true),
                 forceLandscapeApp = prefs.getBoolean(KEY_FORCE_LANDSCAPE_APP, true),
                 forceLandscapeSystem = prefs.getBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, true),
+                autoDoNotDisturb = prefs.getBoolean(KEY_AUTO_DND, false),
                 powerModeOnConnect = readPowerMode(KEY_POWER_CONNECT),
                 powerModeOnDisconnect = readPowerMode(KEY_POWER_DISCONNECT),
                 brightnessOnConnect = readBrightness(KEY_BRIGHTNESS_CONNECT),
@@ -111,6 +116,9 @@ object SettingsRepository {
     fun setForceLandscapeSystem(enabled: Boolean) =
         update { it.copy(forceLandscapeSystem = enabled) }
 
+    fun setAutoDoNotDisturb(enabled: Boolean) =
+        update { it.copy(autoDoNotDisturb = enabled) }
+
     fun setPowerModeOnConnect(mode: PowerMode?) =
         update { it.copy(powerModeOnConnect = mode) }
 
@@ -135,6 +143,7 @@ object SettingsRepository {
             .putBoolean(KEY_LABELS_LANDSCAPE, new.showLabelsInLandscape)
             .putBoolean(KEY_FORCE_LANDSCAPE_APP, new.forceLandscapeApp)
             .putBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, new.forceLandscapeSystem)
+            .putBoolean(KEY_AUTO_DND, new.autoDoNotDisturb)
             .putString(KEY_POWER_CONNECT, writePowerMode(new.powerModeOnConnect))
             .putString(KEY_POWER_DISCONNECT, writePowerMode(new.powerModeOnDisconnect))
             .putString(KEY_BRIGHTNESS_CONNECT, writeBrightness(new.brightnessOnConnect))
