@@ -51,11 +51,11 @@ import kotlinx.coroutines.launch
  * Overlay estilo XMB sobre o jogo atual: fundo preto transparente, linha horizontal
  * de ícones (voltar/fechar app atual + jogos + atalhos), item selecionado em destaque.
  *
- * Conteúdo ao vivo: observa GameRepository.games e ShortcutRepository.saved enquanto aberto.
- * A ordem dos jogos é a mesma da tela Início; depois vêm os atalhos (ordem da tela Atalhos).
+ * O fundo cobre a tela INTEIRA, inclusive por baixo da barra de status (e do recorte),
+ * via FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS + modo de cutout (API 28+).
+ * O conteúdo fica recuado das barras via insets.
  *
- * Janela: WindowManager + TYPE_APPLICATION_OVERLAY (TYPE_PHONE no Android 7.x).
- * Enquanto aberta, a janela é FOCÁVEL e captura todo o gamepad; o jogo atrás não recebe nada.
+ * Janela focável enquanto aberta: captura todo o gamepad; o jogo atrás não recebe nada.
  * Nunca abre com a tela desligada ou o dispositivo bloqueado.
  */
 @SuppressLint("StaticFieldLeak")
@@ -166,16 +166,27 @@ object GameOverlayController {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        // LAYOUT_IN_SCREEN + NO_LIMITS: a janela ocupa a tela toda e o fundo desenha
+        // por baixo da barra de status / barra de navegação / recorte.
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             type,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             title = "GameTimeOverlay"
+            // layoutInDisplayCutoutMode: API 28+. ALWAYS: API 30+.
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         try {
             wm.addView(view, params)
