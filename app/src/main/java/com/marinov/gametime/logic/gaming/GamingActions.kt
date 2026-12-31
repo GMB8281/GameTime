@@ -1,11 +1,13 @@
 package com.marinov.gametime.logic.gaming
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.marinov.gametime.R
@@ -23,7 +25,7 @@ import com.marinov.gametime.logic.settings.SettingsRepository
 
 /**
  * Pipeline de ações do modo gaming — o MESMO para eventos do controle e para o
- * toggle manual ("Modo gaming" / "Desativar modo gaming").
+ * toggle manual (tile da tela Início e opção do overlay).
  *
  * A rotação global, o Não Perturbe e o overlay/launcher são reconciliados por
  * coordenadores a partir de GamingMode.active; aqui ficam apenas as ações de evento
@@ -38,7 +40,8 @@ object GamingActions {
      * Ações de ativação do modo gaming.
      * [openApp] = false no toggle manual (o usuário já está no app/overlay).
      */
-    suspend fun applyConnect(context: Context, openApp: Boolean) {
+    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
+    fun applyConnect(context: Context, openApp: Boolean) {
         val settings = SettingsRepository.settings.value
         applyBrightness(context, settings.brightnessOnConnect)
         applyPowerMode(context, settings.powerModeOnConnect)
@@ -48,24 +51,27 @@ object GamingActions {
     }
 
     /**
-     * Ações de desativação do modo gaming.
-     * [manual] = true no toggle manual: fecha jogos (com root) mas NÃO manda o usuário
-     * para a tela inicial nem fecha a UI do GameTime (ele acabou de pedir a ação).
+     * Ações de desativação do modo gaming — caminho ÚNICO, idêntico para:
+     *  - desconexão real do controle;
+     *  - "Desativar modo gaming" no overlay;
+     *  - "Desativar modo gaming" na tela Início.
+     *
+     * Ordem: brilho/energia → fecha todos os jogos (root) ou vai para a home (sem root)
+     * → POR ÚLTIMO, depois que os jogos foram encerrados, fecha o próprio GameTime sem
+     * forçar encerramento do processo. Tudo respeita a ação configurada para desconexão.
      */
-    suspend fun applyDisconnect(context: Context, manual: Boolean) {
+    suspend fun applyDisconnect(context: Context) {
         val settings = SettingsRepository.settings.value
         applyBrightness(context, settings.brightnessOnDisconnect)
         applyPowerMode(context, settings.powerModeOnDisconnect)
         if (settings.onDisconnect != DisconnectAction.CLOSE_GAMES) return
         if (RootShell.isRootAvailable()) {
-            closeAllGames(context)
-        } else if (!manual) {
+            closeAllGames()
+        } else {
             goHome(context)
         }
-        if (!manual) {
-            // Fecha o próprio GameTime sem forçar encerramento.
-            GameTimeActions.broadcastCloseApp(context)
-        }
+        // Fecha o próprio GameTime DEPOIS que os jogos foram encerrados.
+        GameTimeActions.broadcastCloseApp(context)
     }
 
     /** Modos de energia são independentes das ações de abrir/fechar apps. */
@@ -85,9 +91,10 @@ object GamingActions {
 
     /**
      * Encerra de verdade TODOS os jogos (detectados + cadastrados), listando os pacotes
-     * e executando `am force-stop` para cada um com root.
+     * e executando `am force-stop` para cada um com root. O próprio GameTime nunca entra
+     * na lista (allGamePackagesNow remove o nosso pacote).
      */
-    private suspend fun closeAllGames(context: Context) {
+    private suspend fun closeAllGames() {
         val packages = GameRepository.allGamePackagesNow()
         if (packages.isEmpty()) {
             Log.i(TAG, "Nenhum jogo para encerrar")
@@ -113,6 +120,7 @@ object GamingActions {
         }
     }
 
+    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     private fun openGameTime(context: Context) {
         // 1) App em primeiro plano → startActivity normal.
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -138,6 +146,7 @@ object GamingActions {
         return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
+    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     private fun showOpenNotification(context: Context) {
         val intent = Intent().setComponent(
             ComponentName(context.packageName, GameTimeActions.MAIN_ACTIVITY)

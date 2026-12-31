@@ -16,22 +16,37 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Estado único do "Modo gaming".
+ * Estado único do "Modo gaming" — fonte de verdade para TODO o código
+ * (rotação, DND, overlay/launcher, orientação do app, acessibilidade, tiles).
  *
  * ativo = ativação manual OU (controle conectado E não suprimido pelo usuário).
  *
- * - Conectar o controle ABSORVE a ativação manual (o controle passa a comandar o modo).
- * - Desconectar com "Manter modo gaming ao desconectar" ligado faz um LATCH manual:
- *   o modo continua ativo e NENHUM efeito de desconexão é executado.
- * - "Desativar modo gaming" com o controle ainda conectado suprime o modo até a
- *   próxima reconexão (a supressão é zerada em qualquer borda de conexão).
+ * Regras de transição (atômicas e idempotentes — o receiver e o espelho de
+ * ControllerState podem processar o mesmo evento sem divergir):
  *
- * Todas as transições são atômicas (@Synchronized + cópia única do estado), para que
- * os coordenadores (rotação/DND/overlay) nunca vejam um "false" intermediário durante
- * o latch — isso evita restaurar/reaplicar a trava de rotação e corromper o backup.
+ * - CONECTAR: o controle entra como mais uma fonte de ativação, mas NÃO absorve a
+ *   ativação manual. Se o modo já estava ativo manualmente, ele continua
+ *   "pertencendo" ao usuário. A supressão é zerada (conectar sempre reativa).
+ *
+ * - DESCONECTAR: os efeitos de desconexão são INIBIDOS quando:
+ *     a) o modo já estava desativado (nada a reverter — evita reverter duas vezes
+ *        depois de uma desativação manual com o controle ainda conectado); OU
+ *     b) havia ativação manual (o modo não pertence ao controle: conectar e
+ *        desconectar o controle nunca desfaz o modo manual); OU
+ *     c) a opção "Manter modo gaming ao desconectar" está ligada (latch manual).
+ *   Só há reversão quando o modo era ativo EXCLUSIVAMENTE pelo controle e a opção
+ *   "manter" está desligada.
+ *
+ * - TOGGLE MANUAL (tile da tela Início OU overlay): ativa (manual = true) ou desativa.
+ *   Desativar executa SEMPRE o mesmo pipeline da desconexão do controle, inclusive
+ *   fechar o próprio GameTime por último. Com o controle ainda conectado, o modo
+ *   fica suprimido até a próxima reconexão.
+ *
+ * Todas as transições são @Synchronized com cópia única do estado, para que os
+ * coordenadores nunca vejam um "false" intermediário durante um latch.
  *
  * [known] = manual OU estado do controle já sincronizado pelo serviço. Enquanto não
- * conhecido, os coordenadores aguardam (mesma proteção anti-flicker de antes).
+ * conhecido, os coordenadores aguardam (proteção anti-flicker em recriações).
  */
 object GamingMode {
 
@@ -75,6 +90,8 @@ object GamingMode {
         }
         // Espelha o estado real do controle (robustez após morte/recriação do processo:
         // o receiver pode não reemitir evento se o estado persistido já bater).
+        // As transições são idempotentes: processar a mesma borda duas vezes (aqui e
+        // no receiver) produz exatamente o mesmo estado e a mesma decisão de inibição.
         scope.launch {
             var lastController: Boolean? = null
             combine(
@@ -98,25 +115,32 @@ object GamingMode {
         }
     }
 
-    /** Borda de conexão: o controle assume o comando (absorve o manual, limpa supressão). */
+    /**
+     * Borda de conexão. O controle passa a ser uma fonte de ativação, mas a ativação
+     * manual preexistente é PRESERVADA (a desconexão posterior não a reverterá).
+     * A supressão é zerada: conectar sempre reativa o modo.
+     */
     @Synchronized
     fun noteControllerConnected() {
-        state = Internal(manual = false, controller = true, suppressed = false)
-        persistManual(false)
+        state = state.copy(controller = true, suppressed = false)
         publish()
     }
 
     /**
-     * Borda de desconexão. Retorna true se os efeitos de desconexão devem ser INIBIDOS
-     * (opção "manter modo gaming" ligada e o modo estava ativo → latch manual).
+     * Borda de desconexão. Retorna true se os efeitos de desconexão devem ser INIBIDOS:
+     *  - modo já estava desativado (nada a reverter);
+     *  - havia ativação manual (o modo não pertence ao controle);
+     *  - opção "manter modo gaming" ligada com o modo ativo (latch manual).
      * Idempotente: pode ser chamado pelo receiver e pelo espelho de ControllerState.
      */
     @Synchronized
     fun noteControllerDisconnected(keep: Boolean): Boolean {
         val wasActive = state.active
-        val inhibit = keep && wasActive
+        val wasManual = state.manual
+        val inhibit = !wasActive || wasManual || keep
+        val latch = keep && wasActive
         state = Internal(
-            manual = state.manual || inhibit,
+            manual = wasManual || latch,
             controller = false,
             suppressed = false
         )
@@ -126,8 +150,12 @@ object GamingMode {
     }
 
     /**
-     * Toggle manual (tile da tela Início / overlay). Atualiza o estado de forma síncrona
-     * e dispara o mesmo pipeline dos eventos do controle em IO.
+     * Toggle manual — tile da tela Início e opção do overlay usam exatamente esta função.
+     * Atualiza o estado de forma síncrona e dispara o pipeline correspondente em IO.
+     *
+     * Ao DESATIVAR, executa o MESMO pipeline da desconexão do controle: brilho/energia,
+     * fecha os jogos (ou vai para a home sem root) e, por último, fecha o próprio GameTime.
+     *
      * Retorna o novo estado (true = modo gaming ativado).
      */
     fun toggleFromUi(context: Context): Boolean {
@@ -149,7 +177,7 @@ object GamingMode {
             if (activate) {
                 GamingActions.applyConnect(appContext, openApp = false)
             } else {
-                GamingActions.applyDisconnect(appContext, manual = true)
+                GamingActions.applyDisconnect(appContext)
             }
         }
         return activate

@@ -58,8 +58,9 @@ class HomeFragment : BaseGridFragment() {
 
     override fun openItem(item: GridItem) {
         if (item.key == GamingMode.TILE_KEY) {
-            // Executa exatamente o pipeline de conectar/desconectar o controle.
-            val active = GamingMode.toggleFromUi(requireContext())
+            // Mesmo pipeline do controle e do overlay: ao desativar, fecha os jogos e,
+            // por último, fecha o próprio GameTime. O toast aparece antes do fechamento.
+            val active = GamingMode.toggleFromUi(requireContext().applicationContext)
             UiUtils.toast(
                 requireContext(),
                 getString(

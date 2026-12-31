@@ -66,6 +66,9 @@ import kotlinx.coroutines.launch
  * não depende de foco de janela. Sem o serviço ativo, há fallback para o overlay normal
  * (TYPE_APPLICATION_OVERLAY + SYSTEM_ALERT_WINDOW).
  *
+ * "Desativar modo gaming" aqui executa exatamente o mesmo pipeline da desconexão do
+ * controle e do tile da tela Início: fecha os jogos e, por último, fecha o GameTime.
+ *
  * O fundo cobre a tela INTEIRA, inclusive por baixo da barra de status (e do recorte),
  * via FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS + modo de cutout (API 28+).
  * O conteúdo fica recuado das barras via insets. Nunca abre com a tela desligada/bloqueada.
@@ -456,6 +459,8 @@ object GameOverlayController {
                 }
             }
             is Item.GamingToggle -> {
+                // Mesmo pipeline do controle e do tile da tela Início: ao desativar,
+                // fecha os jogos e, por último, fecha o próprio GameTime.
                 val active = GamingMode.toggleFromUi(context)
                 UiUtils.toast(
                     context,

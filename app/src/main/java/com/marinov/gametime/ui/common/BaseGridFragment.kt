@@ -299,10 +299,7 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
             }
             if (event.action == KeyEvent.ACTION_DOWN) {
                 val position = positionOf(view)
-                if (position != RecyclerView.NO_POSITION) {
-                    return navigator.moveFocus(position, direction)
-                }
-                return false
+                return position != RecyclerView.NO_POSITION && navigator.moveFocus(position, direction)
             }
             return true
         }

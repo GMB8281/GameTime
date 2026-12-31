@@ -1,5 +1,6 @@
 package com.marinov.gametime.ui.common
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
@@ -83,6 +84,7 @@ class AppGridAdapter(
      * Aplica novas medidas. Chamado pelo GridRecyclerView ANTES de super.onMeasure(),
      * então no primeiro passe nada é invalidado: os itens já nascem no tamanho certo.
      */
+    @SuppressLint("NotifyDataSetChanged")
     fun setMetrics(value: GridMetrics) {
         if (value == metrics) return
         metrics = value
@@ -91,6 +93,7 @@ class AppGridAdapter(
     }
 
     /** Atualização incremental (DiffUtil): só os itens alterados são rebindados. */
+    @SuppressLint("NotifyDataSetChanged")
     fun submit(newItems: List<GridItem>) {
         val old = items.toList()
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
@@ -127,8 +130,6 @@ class AppGridAdapter(
 
     /** Chaves apenas dos itens de dados ordenáveis (sem "Adicionar" nem o tile fixo). */
     fun dataKeys(): List<String> = items.filter { !it.isAdd && !it.isFixed }.map { it.key }
-
-    fun dataCount(): Int = items.count { !it.isAdd && !it.isFixed }
 
     /** Faixa de posições dos itens ordenáveis (o tile fixo ocupa o início; "Adicionar", o fim). */
     fun dataBounds(): IntRange {
