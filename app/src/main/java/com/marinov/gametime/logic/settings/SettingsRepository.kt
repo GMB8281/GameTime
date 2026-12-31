@@ -23,21 +23,26 @@ data class ControllerSettings(
     val controllerName: String? = null,
     val onConnect: ConnectAction = ConnectAction.OPEN_APP,
     val onDisconnect: DisconnectAction = DisconnectAction.CLOSE_GAMES,
+    /**
+     * Inibe TODO o efeito da desconexão: o modo gaming continua ativo (brilho, energia,
+     * rotação, DND, launcher e overlay permanecem) até o usuário desativá-lo manualmente.
+     */
+    val keepGamingModeOnDisconnect: Boolean = false,
     /** Interface: mostrar o nome dos apps abaixo dos ícones quando a tela está na horizontal. */
     val showLabelsInLandscape: Boolean = true,
-    /** Rotação: girar o próprio GameTime para a horizontal com o controle conectado (padrão ON). */
+    /** Rotação: girar o próprio GameTime para a horizontal com o modo gaming ativo (padrão ON). */
     val forceLandscapeApp: Boolean = true,
-    /** Rotação: travar o dispositivo inteiro na horizontal com o controle conectado (padrão ON). */
+    /** Rotação: travar o dispositivo inteiro na horizontal com o modo gaming ativo (padrão ON). */
     val forceLandscapeSystem: Boolean = true,
-    /** Ativa Não Perturbe temporariamente quando o controle conecta (opt-in). */
+    /** Ativa Não Perturbe temporariamente quando o modo gaming ativa (opt-in). */
     val autoDoNotDisturb: Boolean = false,
-    /** Modos de energia (perfis do SmartPack) aplicados nos eventos do controle. */
+    /** Modos de energia (perfis do SmartPack) aplicados nos eventos do modo gaming. */
     val powerModeOnConnect: PowerMode? = null,
     val powerModeOnDisconnect: PowerMode? = null,
-    /** Brilho da tela nos eventos do controle (null = não alterar). */
+    /** Brilho da tela nos eventos do modo gaming (null = não alterar). */
     val brightnessOnConnect: ScreenBrightness? = null,
     val brightnessOnDisconnect: ScreenBrightness? = null,
-    /** Overlay sobre jogos: vira launcher + intercepta o botão Home com o controle conectado. */
+    /** Overlay sobre jogos: vira launcher + intercepta o botão Home com o modo gaming ativo. */
     val overlayEnabled: Boolean = false,
     /** Botão Home do controle ATUAL (resolvido do mapa por id; padrão BUTTON_MODE). */
     val homeButtonKeyCode: Int = HomeKeys.DEFAULT
@@ -49,13 +54,16 @@ data class ControllerSettings(
  * controle monitorado, o valor exibido/usado muda automaticamente.
  */
 object SettingsRepository {
+
     private const val PREFS = "gametime_settings"
+
     // Chave mantida como "controller_mac" por compatibilidade: seleções de Bluetooth
     // salvas por versões antigas continuam válidas (o valor agora pode ser um id USB).
     private const val KEY_MAC = "controller_mac"
     private const val KEY_NAME = "controller_name"
     private const val KEY_ON_CONNECT = "on_connect"
     private const val KEY_ON_DISCONNECT = "on_disconnect"
+    private const val KEY_KEEP_GAMING = "keep_gaming_on_disconnect"
     private const val KEY_LABELS_LANDSCAPE = "labels_in_landscape"
     private const val KEY_FORCE_LANDSCAPE_APP = "force_landscape_app"
     private const val KEY_FORCE_LANDSCAPE_SYSTEM = "force_landscape_system"
@@ -94,6 +102,7 @@ object SettingsRepository {
                 onDisconnect = runCatching {
                     DisconnectAction.valueOf(prefs.getString(KEY_ON_DISCONNECT, null) ?: "")
                 }.getOrDefault(DisconnectAction.CLOSE_GAMES),
+                keepGamingModeOnDisconnect = prefs.getBoolean(KEY_KEEP_GAMING, false),
                 showLabelsInLandscape = prefs.getBoolean(KEY_LABELS_LANDSCAPE, true),
                 forceLandscapeApp = prefs.getBoolean(KEY_FORCE_LANDSCAPE_APP, true),
                 forceLandscapeSystem = prefs.getBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, true),
@@ -124,6 +133,9 @@ object SettingsRepository {
 
     fun setOnDisconnect(action: DisconnectAction) =
         update { it.copy(onDisconnect = action) }
+
+    fun setKeepGamingModeOnDisconnect(enabled: Boolean) =
+        update { it.copy(keepGamingModeOnDisconnect = enabled) }
 
     fun setShowLabelsInLandscape(show: Boolean) =
         update { it.copy(showLabelsInLandscape = show) }
@@ -171,23 +183,25 @@ object SettingsRepository {
         _settings.value = new
         prefs.edit {
             putString(KEY_MAC, new.controllerId)
-                .putString(KEY_NAME, new.controllerName)
-                .putString(KEY_ON_CONNECT, new.onConnect.name)
-                .putString(KEY_ON_DISCONNECT, new.onDisconnect.name)
+            putString(KEY_NAME, new.controllerName)
+            putString(KEY_ON_CONNECT, new.onConnect.name)
+            putString(KEY_ON_DISCONNECT, new.onDisconnect.name)
+                .putBoolean(KEY_KEEP_GAMING, new.keepGamingModeOnDisconnect)
                 .putBoolean(KEY_LABELS_LANDSCAPE, new.showLabelsInLandscape)
                 .putBoolean(KEY_FORCE_LANDSCAPE_APP, new.forceLandscapeApp)
                 .putBoolean(KEY_FORCE_LANDSCAPE_SYSTEM, new.forceLandscapeSystem)
                 .putBoolean(KEY_AUTO_DND, new.autoDoNotDisturb)
-                .putString(KEY_POWER_CONNECT, writePowerMode(new.powerModeOnConnect))
-                .putString(KEY_POWER_DISCONNECT, writePowerMode(new.powerModeOnDisconnect))
-                .putString(KEY_BRIGHTNESS_CONNECT, writeBrightness(new.brightnessOnConnect))
-                .putString(KEY_BRIGHTNESS_DISCONNECT, writeBrightness(new.brightnessOnDisconnect))
+            putString(KEY_POWER_CONNECT, writePowerMode(new.powerModeOnConnect))
+            putString(KEY_POWER_DISCONNECT, writePowerMode(new.powerModeOnDisconnect))
+            putString(KEY_BRIGHTNESS_CONNECT, writeBrightness(new.brightnessOnConnect))
+            putString(KEY_BRIGHTNESS_DISCONNECT, writeBrightness(new.brightnessOnDisconnect))
                 .putBoolean(KEY_OVERLAY_ENABLED, new.overlayEnabled)
-                .putString(KEY_HOME_BUTTONS, writeHomeButtons())
+            putString(KEY_HOME_BUTTONS, writeHomeButtons())
         }
     }
 
     // ---- Botão Home por controle (JSON em SharedPreferences) ----
+
     private fun readHomeButtons(): Map<String, Int> {
         val raw = prefs.getString(KEY_HOME_BUTTONS, null) ?: return emptyMap()
         return try {
@@ -209,6 +223,7 @@ object SettingsRepository {
     }
 
     // ---- Modos de energia (JSON em SharedPreferences) ----
+
     private fun readPowerMode(key: String): PowerMode? {
         val raw = prefs.getString(key, null)
         if (raw.isNullOrEmpty()) return null
@@ -239,6 +254,7 @@ object SettingsRepository {
     }
 
     // ---- Brilho (JSON em SharedPreferences) ----
+
     private fun readBrightness(key: String): ScreenBrightness? {
         val raw = prefs.getString(key, null)
         if (raw.isNullOrEmpty()) return null

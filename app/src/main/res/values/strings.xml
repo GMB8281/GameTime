@@ -30,6 +30,8 @@
     <string name="controller_none_option">Nenhum (desativar)</string>
     <string name="controller_wired_subtitle">Com fio (USB)</string>
     <string name="controller_wired_fallback_name">Controle USB</string>
+    <string name="setting_keep_gaming_title">Manter modo gaming ao desconectar</string>
+    <string name="setting_keep_gaming_summary">Inibe as ações de desconexão: brilho, energia, rotação, Não Perturbe e launcher permanecem. O modo gaming só termina em \"Desativar modo gaming\".</string>
     <string name="setting_dnd_connect_title">Não Perturbe ao conectar o controle</string>
     <string name="setting_dnd_connect_summary">Ativa o Não Perturbe durante a conexão e o desativa ao desconectar. Se outro modo já estiver ativo, ele será mantido.</string>
     <string name="dnd_permission_denied">Permita que o GameTime controle o modo Não Perturbe nas configurações do Android.</string>
@@ -41,6 +43,12 @@
         <item>@string/action_close_games</item>
         <item>@string/action_none</item>
     </string-array>
+
+    <!-- Modo gaming (tile da tela Início e do overlay) -->
+    <string name="gaming_mode_title">Modo gaming</string>
+    <string name="gaming_mode_active_title">Desativar modo gaming</string>
+    <string name="gaming_mode_enabled">Modo gaming ativado</string>
+    <string name="gaming_mode_disabled">Modo gaming desativado</string>
 
     <!-- Configurações: interface -->
     <string name="setting_labels_landscape_title">Nomes dos ícones na horizontal</string>
@@ -62,7 +70,7 @@
     <string name="accessibility_enable_failed">Ative o serviço \"GameTime — botão Home do controle\" nas configurações de acessibilidade</string>
     <string name="overlay_permission_failed">Não foi possível conceder a permissão de sobreposição de tela</string>
     <string name="accessibility_service_label">GameTime — botão Home do controle</string>
-    <string name="accessibility_service_description">Intercepta o botão Home escolhido no controle para abrir o overlay do GameTime por cima dos jogos enquanto o controle estiver conectado. Também identifica o app em primeiro plano para oferecer o fechamento dele no overlay.</string>
+    <string name="accessibility_service_description">Intercepta o botão Home escolhido no controle para abrir o overlay do GameTime por cima dos jogos enquanto o modo gaming estiver ativo. Também identifica o app em primeiro plano para oferecer o fechamento dele no overlay.</string>
 
     <!-- Overlay -->
     <string name="overlay_current_app_format">Em execução: %1$s</string>
@@ -71,12 +79,13 @@
     <string name="overlay_close">Fechar overlay</string>
     <string name="overlay_close_app">Fechar app atual</string>
     <string name="overlay_close_failed">Não foi possível fechar o app atual</string>
+
     <!-- Configurações: rotação -->
     <string name="rotation_section_description">Define como a tela gira enquanto o controle estiver conectado.</string>
     <string name="setting_rotation_app_title">GameTime na horizontal</string>
     <string name="setting_rotation_app_summary">Gira apenas o GameTime para a horizontal com o controle conectado, mesmo com a rotação automática do aparelho desligada.</string>
     <string name="setting_rotation_system_title">Forçar horizontal no sistema</string>
-    <string name="setting_rotation_system_summary">Trava o dispositivo inteiro na horizontal ao conectar o controle e devolve a rotação anterior ao desconectar. Afeta todos os apps.</string>
+    <string name="setting_rotation_system_summary">Trava o dispositivo inteiro na horizontal ao conectar o controle e devolve a orientação anterior ao desconectar. Afeta todos os apps.</string>
     <string name="rotation_apply_failed">Não foi possível travar a rotação do sistema</string>
     <string name="rotation_restore_failed">Não foi possível restaurar a rotação do sistema</string>
 

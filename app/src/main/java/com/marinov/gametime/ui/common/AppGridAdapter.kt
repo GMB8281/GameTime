@@ -22,12 +22,19 @@ import com.marinov.gametime.R
 import com.marinov.gametime.ui.widget.SquareCardView
 import com.google.android.material.R as MaterialR
 
-/** Item genérico da grade (jogos, atalhos, apps do picker e botão "Adicionar"). */
+/**
+ * Item genérico da grade (jogos, atalhos, apps do picker, botão "Adicionar" e o tile
+ * fixo "Modo gaming").
+ *
+ * [isFixed] = item de cabeçalho fixo (tile do modo gaming): sempre na mesma posição,
+ * fora da ordenação persistida, sem arrastar/mover/remover.
+ */
 data class GridItem(
     val key: String,
     val title: String,
     val icon: Drawable?,
     val isAdd: Boolean = false,
+    val isFixed: Boolean = false,
     val payload: Any? = null
 )
 
@@ -89,18 +96,19 @@ class AppGridAdapter(
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
             override fun getOldListSize() = old.size
             override fun getNewListSize() = newItems.size
+
             override fun areItemsTheSame(oldPos: Int, newPos: Int) =
                 old[oldPos].key == newItems[newPos].key
 
             override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
                 val a = old[oldPos]
                 val b = newItems[newPos]
-                return a.title == b.title && a.icon === b.icon && a.isAdd == b.isAdd
+                return a.title == b.title && a.icon === b.icon &&
+                        a.isAdd == b.isAdd && a.isFixed == b.isFixed
             }
         })
         items.clear()
         items.addAll(newItems)
-
         // Um nome novo e comprido pode exigir corpo menor para TODOS os rótulos.
         val newSize = computeLabelTextSize()
         if (newSize != labelTextSizePx) {
@@ -117,10 +125,17 @@ class AppGridAdapter(
 
     fun indexOfKey(key: String): Int = items.indexOfFirst { it.key == key }
 
-    /** Chaves apenas dos itens de dados (sem o botão "Adicionar"). */
-    fun dataKeys(): List<String> = items.filter { !it.isAdd }.map { it.key }
+    /** Chaves apenas dos itens de dados ordenáveis (sem "Adicionar" nem o tile fixo). */
+    fun dataKeys(): List<String> = items.filter { !it.isAdd && !it.isFixed }.map { it.key }
 
-    fun dataCount(): Int = items.count { !it.isAdd }
+    fun dataCount(): Int = items.count { !it.isAdd && !it.isFixed }
+
+    /** Faixa de posições dos itens ordenáveis (o tile fixo ocupa o início; "Adicionar", o fim). */
+    fun dataBounds(): IntRange {
+        val first = items.indexOfFirst { !it.isAdd && !it.isFixed }
+        val last = items.indexOfLast { !it.isAdd && !it.isFixed }
+        return if (first < 0) IntRange.EMPTY else first..last
+    }
 
     fun moveItem(from: Int, to: Int) {
         val item = items.removeAt(from)
@@ -201,7 +216,6 @@ class AppGridAdapter(
         if (m != null && holder.boundMetrics != m) {
             holder.boundMetrics = m
             holder.content.updatePadding(m.contentPaddingPx)
-
             (holder.icon.layoutParams as LinearLayout.LayoutParams).let { lp ->
                 lp.width = m.iconSizePx
                 lp.height = m.iconSizePx
@@ -214,12 +228,10 @@ class AppGridAdapter(
                 holder.label.layoutParams = lp
             }
         }
-
         val showLabels = m?.showLabels ?: true
         val visibility = if (showLabels) View.VISIBLE else View.GONE
         if (holder.label.visibility != visibility) holder.label.visibility = visibility
         holder.card.contentDescription = if (showLabels) null else item.title
-
         if (showLabels && labelTextSizePx > 0f && holder.label.textSize != labelTextSizePx) {
             holder.label.setTextSize(TypedValue.COMPLEX_UNIT_PX, labelTextSizePx)
         }
@@ -229,18 +241,14 @@ class AppGridAdapter(
                 holder.boundTitle != item.title ||
                 holder.boundIcon !== item.icon ||
                 holder.boundIsAdd != item.isAdd
-
         if (contentChanged) {
             val styleChanged = !holder.hasBound || holder.boundIsAdd != item.isAdd
-
             holder.hasBound = true
             holder.boundTitle = item.title
             holder.boundIcon = item.icon
             holder.boundIsAdd = item.isAdd
-
             holder.label.text = item.title
             holder.icon.setImageDrawable(iconFor(holder, item))
-
             if (styleChanged) {
                 if (item.isAdd) {
                     holder.card.setCardBackgroundColor(colors.addBackground)
@@ -250,7 +258,6 @@ class AppGridAdapter(
                     holder.label.setTextColor(colors.itemForeground)
                 }
             }
-
             ImageViewCompat.setImageTintList(
                 holder.icon,
                 when {

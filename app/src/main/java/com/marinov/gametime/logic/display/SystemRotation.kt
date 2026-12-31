@@ -14,22 +14,31 @@ data class RotationState(val autoRotate: Boolean, val userRotation: Int)
 /**
  * Trava o DISPOSITIVO INTEIRO na horizontal (afeta todos os apps), como fazem os apps de
  * rotação: accelerometer_rotation = 0 + user_rotation = posição horizontal.
- * O estado anterior é guardado em disco e devolvido ao desconectar o controle — inclusive
- * se o processo tiver sido reiniciado nesse meio tempo.
+ *
+ * O estado anterior é guardado em disco ANTES de qualquer escrita e devolvido ao
+ * desconectar o controle — inclusive se o processo tiver sido reiniciado nesse meio tempo:
+ *  - backup_auto: se a rotação automática estava ligada;
+ *  - backup_rotation: o user_rotation gravado no sistema;
+ *  - backup_effective: a rotação EFETIVA do display no momento da trava (mesmo com o
+ *    sensor ligado, é a orientação que o usuário realmente via).
+ *
+ * Restauração:
+ *  - auto estava DESLIGADO → volta exatamente para o user_rotation anterior;
+ *  - auto estava LIGADO → escreve primeiro a rotação efetiva anterior em user_rotation
+ *    (ponto de partida correto, nunca "cai" no vertical) e só então religa o sensor.
  *
  * O ALVO da trava também é persistido, para que reaplicações (unlock / watchdog) usem o
- * mesmo valor estável, e não um valor recalculado a partir de um config possivelmente
- * desatualizado quando o app está em segundo plano.
- *
- * Escrita exclusivamente via Settings.System, com a permissão especial WRITE_SETTINGS.
+ * mesmo valor estável. Escrita exclusivamente via Settings.System (WRITE_SETTINGS).
  * Todas as chamadas de escrita devem rodar fora da main thread.
  */
 object SystemRotation {
+
     private const val TAG = "GameTimeRotation"
     private const val PREFS = "gametime_rotation"
     private const val KEY_HAS_BACKUP = "has_backup"
     private const val KEY_BACKUP_AUTO = "backup_auto"
     private const val KEY_BACKUP_ROTATION = "backup_rotation"
+    private const val KEY_BACKUP_EFFECTIVE = "backup_effective"
     private const val KEY_LOCK_ROTATION = "lock_rotation"
 
     fun canWrite(context: Context): Boolean = try {
@@ -59,9 +68,10 @@ object SystemRotation {
 
     /**
      * Guarda o estado atual (só na 1ª vez) e trava na horizontal.
-     * A gravação do backup é síncrona: não alteramos as configurações do Android antes de garantir
-     * que o estado original foi persistido e poderá ser restaurado após uma morte do processo.
-     * Idempotente: se já estiver no alvo, não reescreve (evita loop com o ContentObserver).
+     * A gravação do backup é síncrona: não alteramos as configurações do Android antes de
+     * garantir que o estado original foi persistido e poderá ser restaurado após uma morte
+     * do processo. Idempotente: se já estiver no alvo, não reescreve (evita loop com o
+     * ContentObserver).
      */
     @Synchronized
     fun forceLandscape(context: Context): Boolean {
@@ -72,11 +82,13 @@ object SystemRotation {
         val prefs = prefs(context)
         if (!prefs.getBoolean(KEY_HAS_BACKUP, false)) {
             val current = read(context)
+            val effective = displayRotation(context)
             val lock = landscapeRotation(context)
             val backupSaved = prefs.edit()
                 .putBoolean(KEY_HAS_BACKUP, true)
                 .putBoolean(KEY_BACKUP_AUTO, current.autoRotate)
                 .putInt(KEY_BACKUP_ROTATION, current.userRotation)
+                .putInt(KEY_BACKUP_EFFECTIVE, effective)
                 .putInt(KEY_LOCK_ROTATION, lock)
                 .commit()
             if (!backupSaved) {
@@ -84,44 +96,53 @@ object SystemRotation {
                 return false
             }
         }
-
         // Reaplicações usam o alvo persistido (estável). Versões antigas sem o alvo: calcula e guarda.
         val lock = if (prefs.contains(KEY_LOCK_ROTATION)) {
             prefs.getInt(KEY_LOCK_ROTATION, landscapeRotation(context))
         } else {
             landscapeRotation(context).also {
-                prefs.edit {putInt(KEY_LOCK_ROTATION, it)}
+                prefs.edit { putInt(KEY_LOCK_ROTATION, it) }
             }
         }
-
         val current = read(context)
         if (!current.autoRotate && current.userRotation == lock) return true
-
         val ok = write(context, RotationState(autoRotate = false, userRotation = lock))
         if (ok) Log.i(TAG, "Sistema travado na horizontal (user_rotation=$lock)")
         else Log.w(TAG, "Não foi possível travar a rotação do sistema; o backup foi preservado para nova tentativa")
         return ok
     }
 
-    /** Devolve a rotação que estava antes da trava (se houver). */
+    /**
+     * Devolve a orientação que estava antes da trava (se houver).
+     * Nunca força o vertical: restaura o user_rotation anterior (auto desligado) ou a
+     * rotação efetiva anterior como ponto de partida antes de religar o sensor.
+     */
     @Synchronized
     fun restoreIfNeeded(context: Context): Boolean {
         val prefs = prefs(context)
         if (!prefs.getBoolean(KEY_HAS_BACKUP, false)) return true
-        val backup = RotationState(
-            autoRotate = prefs.getBoolean(KEY_BACKUP_AUTO, true),
-            userRotation = prefs.getInt(KEY_BACKUP_ROTATION, Surface.ROTATION_0)
-        )
-        val ok = write(context, backup)
+        val backupAuto = prefs.getBoolean(KEY_BACKUP_AUTO, true)
+        val backupRotation = prefs.getInt(KEY_BACKUP_ROTATION, Surface.ROTATION_0)
+        val backupEffective = prefs.getInt(KEY_BACKUP_EFFECTIVE, backupRotation)
+        val ok = if (backupAuto) {
+            restoreAuto(context, backupEffective)
+        } else {
+            write(context, RotationState(autoRotate = false, userRotation = backupRotation))
+        }
         if (ok) {
             val backupCleared = prefs.edit()
                 .remove(KEY_HAS_BACKUP)
                 .remove(KEY_BACKUP_AUTO)
                 .remove(KEY_BACKUP_ROTATION)
+                .remove(KEY_BACKUP_EFFECTIVE)
                 .remove(KEY_LOCK_ROTATION)
                 .commit()
             if (backupCleared) {
-                Log.i(TAG, "Rotação do sistema restaurada (auto=${backup.autoRotate})")
+                Log.i(
+                    TAG,
+                    "Rotação do sistema restaurada (auto=$backupAuto, " +
+                            "rotation=${if (backupAuto) backupEffective else backupRotation})"
+                )
             } else {
                 Log.w(TAG, "Rotação restaurada, mas não foi possível limpar o backup persistido")
                 return false
@@ -171,6 +192,29 @@ object SystemRotation {
                     Settings.System.getInt(resolver, Settings.System.USER_ROTATION) == rotation
         } catch (e: Exception) {
             Log.w(TAG, "Escrita da rotação via Settings.System falhou", e)
+            false
+        }
+    }
+
+    /**
+     * Restaura o modo automático partindo da orientação efetiva anterior:
+     * escreve user_rotation PRIMEIRO (com o sensor ainda desligado ela vale) e só
+     * depois religa o accelerometer_rotation — a reavaliação do sensor acontece a
+     * partir da orientação correta, sem flash no vertical.
+     * Com o sensor ligado o sistema pode reajustar user_rotation em seguida, então
+     * a confirmação verifica apenas o modo automático.
+     */
+    private fun restoreAuto(context: Context, effectiveRotation: Int): Boolean {
+        if (!canWrite(context)) return false
+        val resolver = context.contentResolver
+        return try {
+            Settings.System.putInt(
+                resolver, Settings.System.USER_ROTATION, effectiveRotation.coerceIn(0, 3)
+            )
+            Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+            Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION) == 1
+        } catch (e: Exception) {
+            Log.w(TAG, "Restauração da rotação automática falhou", e)
             false
         }
     }

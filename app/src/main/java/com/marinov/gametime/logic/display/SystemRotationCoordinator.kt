@@ -10,7 +10,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,16 +22,17 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Mantém a trava global de rotação sincronizada com o controle, a preferência e WRITE_SETTINGS.
- * Vive no processo da aplicação e não depende de root.
+ * Mantém a trava global de rotação sincronizada com o MODO GAMING (controle conectado
+ * ou ativação manual/latch), a preferência e WRITE_SETTINGS. Vive no processo da
+ * aplicação e não depende de root.
  *
  * Dois mecanismos extras garantem a reaplicação após acordar/desbloquear:
  *  - receiver de ACTION_USER_PRESENT (reaplica no unlock, com retries para vencer a keyguard);
  *  - watchdog (ContentObserver) em ACCELEROMETER_ROTATION/USER_ROTATION: enquanto a trava
- *    deveria estar ativa, reafirma o alvo persistido SEMPRE que o sistema o resetar,
- *    não importa em que momento isso aconteça.
+ *    deveria estar ativa, reafirma o alvo persistido SEMPRE que o sistema o resetar.
  */
 object SystemRotationCoordinator {
+
     private const val TAG = "GameTimeRotation"
 
     private val started = AtomicBoolean(false)
@@ -65,17 +66,16 @@ object SystemRotationCoordinator {
     }
 
     private data class Inputs(
-        val controllerConnected: Boolean,
-        val controllerStateKnown: Boolean,
+        val gamingActive: Boolean,
+        val stateKnown: Boolean,
         val forceLandscape: Boolean,
         val refreshVersion: Long
     )
 
-    /** Deve ser chamado depois de SettingsRepository.init(). */
+    /** Deve ser chamado depois de SettingsRepository.init() e GamingMode.start(). */
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val appContext = context.applicationContext
-
         // USER_PRESENT é broadcast protegido do sistema → EXPORTED é seguro e garante a entrega.
         if (!unlockReceiverRegistered) {
             ContextCompat.registerReceiver(
@@ -86,7 +86,6 @@ object SystemRotationCoordinator {
             )
             unlockReceiverRegistered = true
         }
-
         if (!rotationObserverRegistered) {
             val resolver = appContext.contentResolver
             resolver.registerContentObserver(
@@ -101,27 +100,26 @@ object SystemRotationCoordinator {
             )
             rotationObserverRegistered = true
         }
-
         scope.launch {
             combine(
-                ControllerState.connected,
-                ControllerState.synchronized,
+                GamingMode.active,
+                GamingMode.known,
                 SettingsRepository.settings,
                 refreshRequests
-            ) { connected, controllerStateKnown, settings, refreshVersion ->
+            ) { gamingActive, stateKnown, settings, refreshVersion ->
                 Inputs(
-                    controllerConnected = connected,
-                    controllerStateKnown = controllerStateKnown,
+                    gamingActive = gamingActive,
+                    stateKnown = stateKnown,
                     forceLandscape = settings.forceLandscapeSystem,
                     refreshVersion = refreshVersion
                 )
             }.distinctUntilChanged().collect { state ->
-                // O false inicial não representa uma desconexão: aguardamos a consulta Bluetooth.
-                if (!state.controllerStateKnown) return@collect
+                // O false inicial não representa uma desconexão: aguardamos o estado real.
+                if (!state.stateKnown) return@collect
                 try {
-                    if (state.controllerConnected && state.forceLandscape) {
-                        // Não cria backup nem altera nada sem WRITE_SETTINGS. Se a permissão chegar
-                        // depois, refresh() reaplica a trava usando o estado real do sistema.
+                    if (state.gamingActive && state.forceLandscape) {
+                        // Não cria backup nem altera nada sem WRITE_SETTINGS. Se a permissão
+                        // chegar depois, refresh() reaplica a trava com o estado real do sistema.
                         if (SystemRotation.canWrite(appContext) || SystemRotation.hasBackup(appContext)) {
                             SystemRotation.forceLandscape(appContext)
                         }
@@ -137,7 +135,7 @@ object SystemRotationCoordinator {
     }
 
     /**
-     * Dispositivo desbloqueado: reaplica a horizontal (se controle conectado + opção ligada).
+     * Dispositivo desbloqueado: reaplica a horizontal (se modo gaming ativo + opção ligada).
      * A reconciliação já filtra o estado; os atrasos cobrem o reset de rotação da keyguard.
      * O watchdog cobre qualquer reset que aconteça depois destes atrasos.
      */

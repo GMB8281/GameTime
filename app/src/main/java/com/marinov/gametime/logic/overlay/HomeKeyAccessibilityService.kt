@@ -12,7 +12,7 @@ import android.os.PowerManager
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
-import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.root.RootAvailability
 import com.marinov.gametime.logic.settings.SettingsRepository
 import com.marinov.gametime.ui.overlay.GameOverlayController
@@ -20,15 +20,29 @@ import com.marinov.gametime.ui.overlay.GameOverlayController
 /**
  * Intercepta o botão Home escolhido no controle para ABRIR o overlay (quando fechado).
  *
- * Com a tela desligada ou o dispositivo bloqueado, NADA deve acontecer: o Home é consumido
- * sem abrir overlay e sem deixar o sistema acordar/ir pro launcher (o que forçaria a
- * horizontal e perderia o app rastreado). O overlay também é fechado ao desligar a tela.
+ * Além disso, este serviço é a "casa" da janela do overlay: o GameOverlayController usa
+ * o WindowManager DESTE serviço para criar uma janela TYPE_ACCESSIBILITY_OVERLAY, que
+ * fica acima de QUALQUER janela de aplicativo — inclusive SurfaceView de jogos com
+ * setZOrderOnTop(true), que cobriam o overlay comum (o toque funcionava, mas a UI ficava
+ * invisível: "navegar às cegas").
  *
- * Enquanto o overlay está aberto (e a tela ativa/desbloqueada), a própria janela focável
- * captura o gamepad; aqui deixamos tudo passar para não roubar os eventos da janela.
+ * Com o overlay aberto, as teclas são roteadas AQUI para o GameOverlayController
+ * (a filtragem de acessibilidade acontece antes do despacho para a janela focada),
+ * então a navegação funciona mesmo que a janela não receba foco de input.
+ *
+ * Com a tela desligada ou o dispositivo bloqueado, NADA deve acontecer: o Home é
+ * consumido sem abrir overlay e sem acordar/ir pro launcher. O overlay também é
+ * fechado ao desligar a tela.
  */
 @SuppressLint("AccessibilityPolicy")
 class HomeKeyAccessibilityService : AccessibilityService() {
+
+    companion object {
+        /** Instância viva do serviço; usada pelo overlay para criar a janela de acessibilidade. */
+        @Volatile
+        var instance: HomeKeyAccessibilityService? = null
+            private set
+    }
 
     private var screenReceiverRegistered = false
 
@@ -42,6 +56,7 @@ class HomeKeyAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         serviceInfo?.let { info ->
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             serviceInfo = info
@@ -58,11 +73,16 @@ class HomeKeyAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        // A janela de acessibilidade morre com o serviço: fecha o overlay de forma limpa.
+        GameOverlayController.dismiss()
         unregisterScreenReceiver()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        instance = null
+        GameOverlayController.dismiss()
         unregisterScreenReceiver()
         super.onDestroy()
     }
@@ -99,10 +119,13 @@ class HomeKeyAccessibilityService : AccessibilityService() {
         }
 
         val settings = SettingsRepository.settings.value
+        val overlayShowing = GameOverlayController.isShowing
+
         if (!settings.overlayEnabled ||
-            !ControllerState.connected.value ||
+            !GamingMode.isActive ||
             !RootAvailability.isAvailable
         ) {
+            if (overlayShowing) GameOverlayController.dismiss()
             return false
         }
 
@@ -110,14 +133,19 @@ class HomeKeyAccessibilityService : AccessibilityService() {
 
         // 2) Tela desligada ou bloqueada: nada deve acontecer.
         if (!isScreenInteractive() || isKeyguardLocked()) {
-            if (GameOverlayController.isShowing) GameOverlayController.dismiss()
+            if (overlayShowing) GameOverlayController.dismiss()
             // Consome o Home (DOWN/UP/repeat) para não acordar/ir pro launcher;
             // as demais teclas (volume etc.) seguem para o sistema.
             return event.keyCode == homeKey
         }
 
-        // 3) Overlay aberto: a janela focável trata o input. Não consumir nada aqui.
-        if (GameOverlayController.isShowing) return false
+        // 3) Overlay aberto: roteia as teclas diretamente para ele. A filtragem de
+        //    acessibilidade vem ANTES do despacho à janela focada, então isto funciona
+        //    mesmo quando a janela (TYPE_ACCESSIBILITY_OVERLAY) não tem foco de input.
+        //    O que o overlay não consome (volume etc.) segue o fluxo normal.
+        if (overlayShowing) {
+            return GameOverlayController.handleKey(event)
+        }
 
         // 4) Overlay fechado: o botão Home abre o overlay (exceto dentro do nosso app).
         if (event.keyCode == homeKey) {

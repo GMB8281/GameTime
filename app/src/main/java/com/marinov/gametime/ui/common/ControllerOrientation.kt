@@ -6,15 +6,16 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.settings.SettingsRepository
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
  * Rotação do PRÓPRIO GameTime (Configurações → Rotação → "GameTime na horizontal").
- * Com a opção ligada e o controle conectado, força a horizontal mesmo com a rotação automática
- * do aparelho travada (SENSOR_LANDSCAPE ignora o bloqueio do usuário e aceita os dois sentidos).
+ * Com a opção ligada e o MODO GAMING ativo (controle conectado ou ativação manual/latch),
+ * força a horizontal mesmo com a rotação automática do aparelho travada (SENSOR_LANDSCAPE
+ * ignora o bloqueio do usuário e aceita os dois sentidos).
  * A trava do sistema inteiro é outra opção, feita por SystemRotation.
  *
  * Receita anti-"flash" nas telas secundárias:
@@ -25,7 +26,7 @@ import kotlinx.coroutines.launch
 fun Activity.applyControllerOrientationEarly() {
     try {
         applyControllerOrientation(
-            ControllerState.connected.value &&
+            GamingMode.active.value &&
                     SettingsRepository.settings.value.forceLandscapeApp
         )
     } catch (_: Exception) {
@@ -39,10 +40,10 @@ fun AppCompatActivity.bindControllerOrientation() {
     lifecycleScope.launch {
         repeatOnLifecycle(Lifecycle.State.STARTED) {
             combine(
-                ControllerState.connected,
+                GamingMode.active,
                 SettingsRepository.settings
-            ) { connected, settings ->
-                connected && settings.forceLandscapeApp
+            ) { gamingActive, settings ->
+                gamingActive && settings.forceLandscapeApp
             }.collect { force -> applyControllerOrientation(force) }
         }
     }

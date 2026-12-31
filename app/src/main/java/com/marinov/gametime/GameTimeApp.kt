@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
 import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
 import com.marinov.gametime.logic.notifications.NotificationChannels
 import com.marinov.gametime.logic.overlay.OverlayLauncherCoordinator
@@ -24,6 +25,9 @@ class GameTimeApp : Application() {
         NotificationChannels.create(this)
         RootAvailability.init(this)
         SettingsRepository.init(this)
+        // Núcleo do modo gaming: precisa subir ANTES dos coordenadores, que agora
+        // seguem GamingMode.active (controle conectado OU ativação manual + latch).
+        GamingMode.start(this)
         SystemRotationCoordinator.start(this)
         DoNotDisturbCoordinator.start(this)
         OverlayLauncherCoordinator.start(this)

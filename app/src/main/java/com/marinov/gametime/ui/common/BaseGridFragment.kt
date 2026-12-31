@@ -30,7 +30,8 @@ import kotlinx.coroutines.launch
  * - Controle: o D-pad anda por índice (GridNavigator) e a grade rola o mínimo para o item
  *   selecionado ficar INTEIRO na tela; segurar A/Enter abre o popup (MENU/SELECT abre direto);
  *   "Mover" entra no modo mover (setas movem, A confirma, B cancela).
- * - A ordem é persistida via persistOrder().
+ * - A ordem é persistida via persistOrder() — apenas itens ordenáveis.
+ * - Itens fixos (isFixed, ex.: tile "Modo gaming"): sem popup, sem arrasto, fora da ordem.
  * - Itens protegidos (canRemoveItem = false) não mostram a opção "Remover".
  * - Colunas/ícone/rótulo são dimensionados dentro de onMeasure (GridRecyclerView).
  * - Trocar de seção volta ao topo; voltar do picker mantém a posição.
@@ -58,7 +59,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
 
     @StringRes
     abstract fun sectionTitle(): Int
-
     abstract fun observeData()
     abstract fun openItem(item: GridItem)
     abstract fun removeItem(item: GridItem)
@@ -74,9 +74,7 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         view.findViewById<TextView>(R.id.section_title).setText(sectionTitle())
-
         gridAdapter = AppGridAdapter(::onItemClick, ::onItemLongClick, ::onItemKey)
-
         // Contexto da view (configuração real da Activity), sem depender do ciclo do Fragment.
         val viewContext = view.context
         spanCount = GridSizing.compute(
@@ -84,18 +82,15 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
             GridSizing.estimateAvailableWidthPx(viewContext),
             UiUtils.gridLabelsVisible(viewContext)
         ).spanCount
-
         recycler = view.findViewById(R.id.grid_recycler)
         navigator = GridNavigator(
             recycler = recycler,
             spanCount = { spanCount },
             itemCount = { gridAdapter.itemCount }
         )
-
         val manager = FocusGridLayoutManager(requireContext(), spanCount)
         manager.onChildFocused = { child -> navigator.ensureChildVisible(child) }
         recycler.layoutManager = manager
-
         recycler.metricsProvider = { widthPx ->
             GridSizing.compute(viewContext, widthPx, UiUtils.gridLabelsVisible(viewContext))
         }
@@ -107,12 +102,9 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
         recycler.onAfterLayout = { navigator.onLayoutCompleted() }
         recycler.adapter = gridAdapter
         navigator.attach()
-
         touchHelper = ItemTouchHelper(DragCallback())
         touchHelper.attachToRecyclerView(recycler)
-
         observeData()
-
         // Preferência de rótulos mudou → remede na próxima passagem (sem flicker).
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -139,7 +131,7 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
         super.onDestroyView()
     }
 
-    /** Subclasses chamam com os itens de dados; o botão "Adicionar" é anexado aqui. */
+    /** Subclasses chamam com os itens de dados (incluindo itens fixos); "Adicionar" entra aqui. */
     protected fun submitData(items: List<GridItem>) {
         val full = items + GridItem(
             key = KEY_ADD,
@@ -161,7 +153,8 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
     }
 
     private fun onItemLongClick(item: GridItem, anchor: View) {
-        if (item.isAdd || movingKey != null) return
+        // Tile fixo ("Modo gaming") não tem menu: não abre, não move, não remove.
+        if (item.isAdd || item.isFixed || movingKey != null) return
         showPopup(item, anchor, byKey = false, confirmKeyHeld = false)
     }
 
@@ -171,7 +164,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
      */
     private fun showPopup(item: GridItem, anchor: View, byKey: Boolean, confirmKeyHeld: Boolean) {
         cancelPendingLongPress()
-
         val entries = buildList {
             add(
                 ItemMenuPopup.Entry(
@@ -194,7 +186,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
                 )
             }
         }
-
         popup = ItemMenuPopup(anchor, entries, requireRelease = confirmKeyHeld) { entry ->
             popup = null
             when (entry.id) {
@@ -207,6 +198,7 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
     }
 
     private fun startReorder(item: GridItem, byKey: Boolean) {
+        if (item.isFixed || item.isAdd) return
         val position = gridAdapter.indexOfKey(item.key)
         if (position < 0) return
         val holder = recycler.findViewHolderForAdapterPosition(position) ?: return
@@ -231,15 +223,17 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
         moveHint?.dismiss()
         moveHint = null
         pendingItems = null
-
         if (cancel) {
+            // Reconstrói preservando os itens fixos no início e o "Adicionar" no fim.
             val snapshot = moveSnapshot ?: emptyList()
             val snapSet = snapshot.toHashSet()
             val current = gridAdapter.currentItems()
             val byKey = current.associateBy { it.key }
-            val restored = snapshot.mapNotNull { byKey[it] } +
-                    current.filter { it.key !in snapSet }
-            gridAdapter.submit(restored)
+            val orderedData = snapshot.mapNotNull { byKey[it] } +
+                    current.filter { !it.isAdd && !it.isFixed && it.key !in snapSet }
+            val headers = current.filter { it.isFixed }
+            val adds = current.filter { it.isAdd }
+            gridAdapter.submit(headers + orderedData + adds)
         } else {
             persistOrder(gridAdapter.dataKeys())
         }
@@ -259,15 +253,16 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     val from = gridAdapter.indexOfKey(key)
-                    val max = gridAdapter.dataCount() - 1
-                    if (from >= 0 && max >= 0) {
+                    val bounds = gridAdapter.dataBounds()
+                    if (from >= 0 && !bounds.isEmpty()) {
                         val delta = when (keyCode) {
                             KeyEvent.KEYCODE_DPAD_LEFT -> -1
                             KeyEvent.KEYCODE_DPAD_RIGHT -> 1
                             KeyEvent.KEYCODE_DPAD_UP -> -spanCount
                             else -> spanCount
                         }
-                        val to = (from + delta).coerceIn(0, max)
+                        // Nunca invade o tile fixo (início) nem o botão "Adicionar" (fim).
+                        val to = (from + delta).coerceIn(bounds.first, bounds.last)
                         if (to != from) {
                             gridAdapter.moveItem(from, to)
                             focusItem(key)
@@ -278,12 +273,10 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
                 }
                 return true
             }
-
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                 if (event.action == KeyEvent.ACTION_UP) finishMoveMode(cancel = false)
                 return true
             }
-
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> {
                 if (event.action == KeyEvent.ACTION_UP) finishMoveMode(cancel = true)
                 return true
@@ -313,19 +306,16 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
             }
             return true
         }
-
-        // 2) Botão "Adicionar": A/Enter abre o seletor.
-        if (item.isAdd) {
+        // 2) "Adicionar" e tile fixo ("Modo gaming"): A/Enter aciona direto, sem popup.
+        if (item.isAdd || item.isFixed) {
             if (GridNavigator.isConfirmKey(keyCode)) {
                 if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) view.performClick()
                 return true
             }
             return false
         }
-
         if (movingKey == item.key) return handleMoveKey(keyCode, event)
         if (movingKey != null) return false
-
         // 3) Long-press por controle abre o popup.
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
@@ -347,7 +337,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
                         }
                         return true
                     }
-
                     KeyEvent.ACTION_UP -> {
                         view.isPressed = false
                         val fired = longPressFired
@@ -358,7 +347,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
                 }
                 return true
             }
-
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_SELECT -> {
                 if (event.action == KeyEvent.ACTION_UP) {
                     showPopup(item, view, byKey = true, confirmKeyHeld = false)
@@ -377,7 +365,6 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
     // ---- Drag & drop (toque) ----
 
     private inner class DragCallback : ItemTouchHelper.Callback() {
-
         override fun isLongPressDragEnabled(): Boolean = false
 
         override fun getMovementFlags(
@@ -385,7 +372,8 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
         ): Int {
             val pos = viewHolder.bindingAdapterPosition
             if (pos == RecyclerView.NO_POSITION || movingKey != null) return 0
-            if (gridAdapter.itemAt(pos).isAdd) return 0
+            val item = gridAdapter.itemAt(pos)
+            if (item.isAdd || item.isFixed) return 0
             return makeMovementFlags(
                 ItemTouchHelper.UP or ItemTouchHelper.DOWN or
                         ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT,
@@ -401,7 +389,8 @@ abstract class BaseGridFragment : Fragment(), ScrollResettable {
             val from = viewHolder.bindingAdapterPosition
             val to = target.bindingAdapterPosition
             if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
-            if (gridAdapter.itemAt(to).isAdd) return false
+            val targetItem = gridAdapter.itemAt(to)
+            if (targetItem.isAdd || targetItem.isFixed) return false
             gridAdapter.moveItem(from, to)
             return true
         }

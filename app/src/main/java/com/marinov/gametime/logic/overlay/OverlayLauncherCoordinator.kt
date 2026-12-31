@@ -10,7 +10,7 @@ import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.net.toUri
 import com.marinov.gametime.R
-import com.marinov.gametime.logic.bluetooth.ControllerState
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.root.RootAvailability
 import com.marinov.gametime.logic.root.RootShell
 import com.marinov.gametime.logic.settings.SettingsRepository
@@ -29,13 +29,15 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Mantém o recurso "Overlay sobre jogos" reconciliado com o estado real:
- *  - controle conectado + opção ligada + root → GameTime vira launcher (backup do anterior),
- *    acessibilidade ligada e permissão de sobreposição concedida;
- *  - desconectou / opção desligada / sem root → overlay fechado, launcher restaurado,
- *    interceptação encerrada.
+ *  - modo gaming ativo (controle conectado OU manual/latch) + opção ligada + root →
+ *    GameTime vira launcher (backup do anterior), acessibilidade ligada e permissão
+ *    de sobreposição concedida;
+ *  - modo gaming desativado / opção desligada / sem root → overlay fechado, launcher
+ *    restaurado, interceptação encerrada.
  *  - Proteção: se somos o launcher sem root, abre a escolha de launcher com toast.
  */
 object OverlayLauncherCoordinator {
+
     private const val TAG = "GameTimeOverlay"
     private const val WARNING_COOLDOWN_MS = 30_000L
 
@@ -49,28 +51,28 @@ object OverlayLauncherCoordinator {
     private var lastOverlayPermWarningAt = 0L
 
     private data class Inputs(
-        val connected: Boolean,
+        val gamingActive: Boolean,
         val stateKnown: Boolean,
         val overlayEnabled: Boolean,
         val rootAvailable: Boolean,
         val refreshVersion: Long
     )
 
-    /** Deve ser chamado depois de SettingsRepository.init() e RootAvailability.init(). */
+    /** Deve ser chamado depois de SettingsRepository.init(), RootAvailability.init() e GamingMode.start(). */
     @OptIn(FlowPreview::class)
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         scope.launch {
             combine(
-                ControllerState.connected,
-                ControllerState.synchronized,
+                GamingMode.active,
+                GamingMode.known,
                 SettingsRepository.settings,
                 RootAvailability.available,
                 refreshRequests
-            ) { connected, known, settings, root, version ->
+            ) { gamingActive, known, settings, root, version ->
                 Inputs(
-                    connected = connected,
+                    gamingActive = gamingActive,
                     stateKnown = known,
                     overlayEnabled = settings.overlayEnabled,
                     rootAvailable = root,
@@ -93,12 +95,10 @@ object OverlayLauncherCoordinator {
     }
 
     private fun reconcile(context: Context, state: Inputs) {
-        // Conectado ainda não confirmado pelo perfil Bluetooth: espera o sync
-        // para não desfazer a trava durante uma recriação do serviço.
-        if (state.connected && !state.stateKnown) return
-
-        val want = state.connected && state.overlayEnabled && state.rootAvailable
-
+        // Estado do controle ainda não confirmado: espera o sync para não desfazer
+        // a trava durante uma recriação do serviço (ativação manual já é conhecida).
+        if (state.gamingActive && !state.stateKnown) return
+        val want = state.gamingActive && state.overlayEnabled && state.rootAvailable
         if (want) {
             ensureOverlayPermission(context)
             if (!HomeKeyServiceController.isEnabled(context)) {

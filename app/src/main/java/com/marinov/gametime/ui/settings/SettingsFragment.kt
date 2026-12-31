@@ -23,11 +23,11 @@ import com.google.android.material.slider.Slider
 import com.marinov.gametime.R
 import com.marinov.gametime.logic.bluetooth.BluetoothUtils
 import com.marinov.gametime.logic.bluetooth.ControllerService
-import com.marinov.gametime.logic.bluetooth.ControllerState
 import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.ScreenBrightness
 import com.marinov.gametime.logic.display.SystemRotation
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
+import com.marinov.gametime.logic.gaming.GamingMode
 import com.marinov.gametime.logic.input.WiredGamepads
 import com.marinov.gametime.logic.notifications.DoNotDisturbController
 import com.marinov.gametime.logic.notifications.DoNotDisturbCoordinator
@@ -50,6 +50,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SettingsFragment : Fragment(), ScrollResettable {
+
     private enum class PowerSlot { CONNECT, DISCONNECT }
     private enum class BrightnessSlot { CONNECT, DISCONNECT }
 
@@ -63,6 +64,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     private var controllerSummary: TextView? = null
     private var connectSummary: TextView? = null
     private var disconnectSummary: TextView? = null
+    private var keepGamingSwitch: MaterialSwitch? = null
     private var labelsSwitch: MaterialSwitch? = null
     private var dndSwitch: MaterialSwitch? = null
     private var rotationAppSwitch: MaterialSwitch? = null
@@ -174,6 +176,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
         controllerSummary = view.findViewById(R.id.setting_controller_summary)
         connectSummary = view.findViewById(R.id.setting_on_connect_summary)
         disconnectSummary = view.findViewById(R.id.setting_on_disconnect_summary)
+        keepGamingSwitch = view.findViewById(R.id.setting_keep_gaming_switch)
         labelsSwitch = view.findViewById(R.id.setting_labels_landscape_switch)
         dndSwitch = view.findViewById(R.id.setting_dnd_connect_switch)
         rotationAppSwitch = view.findViewById(R.id.setting_rotation_app_switch)
@@ -191,6 +194,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
         view.findViewById<View>(R.id.setting_controller).setOnClickListener { onControllerClicked() }
         view.findViewById<View>(R.id.setting_on_connect).setOnClickListener { onConnectClicked() }
         view.findViewById<View>(R.id.setting_on_disconnect).setOnClickListener { onDisconnectClicked() }
+        view.findViewById<View>(R.id.setting_keep_gaming).setOnClickListener { onKeepGamingClicked() }
         view.findViewById<View>(R.id.setting_dnd_connect).setOnClickListener { onDndClicked() }
         view.findViewById<View>(R.id.setting_labels_landscape).setOnClickListener { onLabelsClicked() }
         view.findViewById<View>(R.id.setting_rotation_app).setOnClickListener { onAppRotationClicked() }
@@ -256,6 +260,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
         controllerSummary = null
         connectSummary = null
         disconnectSummary = null
+        keepGamingSwitch = null
         labelsSwitch = null
         dndSwitch = null
         rotationAppSwitch = null
@@ -292,6 +297,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
             )
             DisconnectAction.NONE -> getString(R.string.action_none)
         }
+        keepGamingSwitch?.isChecked = settings.keepGamingModeOnDisconnect
         labelsSwitch?.isChecked = settings.showLabelsInLandscape
         dndSwitch?.isChecked = settings.autoDoNotDisturb
         rotationAppSwitch?.isChecked = settings.forceLandscapeApp
@@ -314,6 +320,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Controle (Bluetooth ou com fio/USB, no mesmo diálogo) ----
+
     private fun onControllerClicked() {
         val context = requireContext()
         if (Build.VERSION.SDK_INT >= 31 && !BluetoothUtils.hasConnectPermission(context)) {
@@ -363,7 +370,6 @@ class SettingsFragment : Fragment(), ScrollResettable {
                 BluetoothUtils.isEnabled(context) &&
                 BluetoothUtils.hasConnectPermission(context)
         val paired = if (canListPaired) BluetoothUtils.pairedDevices(context) else emptyList()
-
         if (wired.isEmpty() && paired.isEmpty()) {
             MaterialAlertDialogBuilder(context)
                 .setTitle(R.string.no_controllers_title)
@@ -378,13 +384,11 @@ class SettingsFragment : Fragment(), ScrollResettable {
                 .show()
             return
         }
-
         val items = buildList {
             add(getString(R.string.controller_none_option))
             wired.forEach { add("${it.name}\n${getString(R.string.controller_wired_subtitle)}") }
             paired.forEach { add("${it.name}\n${it.mac}") }
         }.toTypedArray()
-
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.setting_controller_title)
             .setItems(items) { _, which ->
@@ -405,6 +409,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Ações ----
+
     private fun onConnectClicked() {
         val context = requireContext()
         val options = resources.getStringArray(R.array.connect_actions)
@@ -447,7 +452,15 @@ class SettingsFragment : Fragment(), ScrollResettable {
             .show()
     }
 
+    /** Inibe todo o efeito da desconexão: o modo gaming só sai pelo toggle manual. */
+    private fun onKeepGamingClicked() {
+        val enabled = !SettingsRepository.settings.value.keepGamingModeOnDisconnect
+        SettingsRepository.setKeepGamingModeOnDisconnect(enabled)
+        keepGamingSwitch?.isChecked = enabled
+    }
+
     // ---- Não Perturbe ----
+
     private fun onDndClicked() {
         val enabled = !SettingsRepository.settings.value.autoDoNotDisturb
         val context = requireContext()
@@ -469,6 +482,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Interface ----
+
     private fun onLabelsClicked() {
         val current = SettingsRepository.settings.value.showLabelsInLandscape
         SettingsRepository.setShowLabelsInLandscape(!current)
@@ -476,6 +490,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Overlay sobre jogos ----
+
     private fun onOverlayClicked() {
         val enabled = !SettingsRepository.settings.value.overlayEnabled
         SettingsRepository.setOverlayEnabled(enabled)
@@ -529,6 +544,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Rotação ----
+
     /** Só o GameTime: nenhuma permissão é necessária. */
     private fun onAppRotationClicked() {
         val enabled = !SettingsRepository.settings.value.forceLandscapeApp
@@ -556,7 +572,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     private fun enableSystemRotation() {
         SettingsRepository.setForceLandscapeSystem(true)
         rotationSystemSwitch?.isChecked = true
-        if (!ControllerState.connected.value) return
+        if (!GamingMode.isActive) return
         val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
@@ -581,6 +597,7 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Brilho da tela ----
+
     private fun brightnessSummary(value: ScreenBrightness?): String = when {
         value == null -> getString(R.string.brightness_summary_none)
         value.auto -> getString(R.string.brightness_summary_auto)
@@ -673,12 +690,14 @@ class SettingsFragment : Fragment(), ScrollResettable {
     }
 
     // ---- Permissão WRITE_SETTINGS ----
+
     private fun clearPendingWrite() {
         pendingBrightnessSlot = null
         pendingRotationEnable = false
     }
 
     // ---- Modos de energia (SmartPack) ----
+
     /** A seção inteira some se o SmartPack não estiver instalado/habilitado. */
     private fun refreshPowerSection() {
         val section = powerSection ?: return
