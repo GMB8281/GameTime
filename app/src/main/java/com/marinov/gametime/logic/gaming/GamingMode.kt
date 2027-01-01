@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.marinov.gametime.logic.bluetooth.ControllerState
-import com.marinov.gametime.logic.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,37 +15,24 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Estado único do "Modo gaming" — fonte de verdade para TODO o código
- * (rotação, DND, overlay/launcher, orientação do app, acessibilidade, tiles).
+ * Estado único do "Modo gaming" — fonte de verdade para rotação, DND, overlay/launcher,
+ * orientação do app, acessibilidade e os tiles.
  *
- * ativo = ativação manual OU (controle conectado E não suprimido pelo usuário).
+ *   ativo = manual OU (controle conectado E não suprimido)
  *
- * Regras de transição (atômicas e idempotentes — o receiver e o espelho de
- * ControllerState podem processar o mesmo evento sem divergir):
+ * REGRAS (simples e sem corrida):
+ *  - Quem decide sobre eventos do controle é APENAS o ControllerEventReceiver.
+ *    O espelho de ControllerState aqui só PUBLICA estado; nunca dispara ações.
+ *  - Conectar: zera a supressão (conectar sempre reativa). A ativação manual preexistente
+ *    é preservada — desconectar depois NÃO desfaz o modo manual.
+ *  - Desconectar: inibe os efeitos se o modo pertence ao usuário (manual) ou já estava
+ *    desativado (suprimido). Com "manter modo gaming" ligado, faz latch manual.
+ *  - Toggle manual: ativa (manual = true) ou desativa (suprime até a próxima reconexão)
+ *    e roda o MESMO pipeline do controle.
  *
- * - CONECTAR: o controle entra como mais uma fonte de ativação, mas NÃO absorve a
- *   ativação manual. Se o modo já estava ativo manualmente, ele continua
- *   "pertencendo" ao usuário. A supressão é zerada (conectar sempre reativa).
- *
- * - DESCONECTAR: os efeitos de desconexão são INIBIDOS quando:
- *     a) o modo já estava desativado (nada a reverter — evita reverter duas vezes
- *        depois de uma desativação manual com o controle ainda conectado); OU
- *     b) havia ativação manual (o modo não pertence ao controle: conectar e
- *        desconectar o controle nunca desfaz o modo manual); OU
- *     c) a opção "Manter modo gaming ao desconectar" está ligada (latch manual).
- *   Só há reversão quando o modo era ativo EXCLUSIVAMENTE pelo controle e a opção
- *   "manter" está desligada.
- *
- * - TOGGLE MANUAL (tile da tela Início OU overlay): ativa (manual = true) ou desativa.
- *   Desativar executa SEMPRE o mesmo pipeline da desconexão do controle, inclusive
- *   fechar o próprio GameTime por último. Com o controle ainda conectado, o modo
- *   fica suprimido até a próxima reconexão.
- *
- * Todas as transições são @Synchronized com cópia única do estado, para que os
- * coordenadores nunca vejam um "false" intermediário durante um latch.
- *
- * [known] = manual OU estado do controle já sincronizado pelo serviço. Enquanto não
- * conhecido, os coordenadores aguardam (proteção anti-flicker em recriações).
+ * A decisão de inibir usa somente [manual] e [suppressed] — nunca o valor derivado de
+ * "ativo", que já teria virado false quando o receiver roda. Era essa a causa de os
+ * jogos e o app não fecharem na desconexão.
  */
 object GamingMode {
 
@@ -56,18 +42,16 @@ object GamingMode {
     private const val PREFS = "gametime_gaming_mode"
     private const val KEY_MANUAL = "manual_active"
 
-    private data class Internal(
-        val manual: Boolean = false,
-        val controller: Boolean = false,
-        val suppressed: Boolean = false
-    ) {
-        val active: Boolean get() = manual || (controller && !suppressed)
-    }
-
     private val started = AtomicBoolean(false)
-    private lateinit var prefs: SharedPreferences
+    private var prefs: SharedPreferences? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var state = Internal()
+    @Volatile
+    private var manual = false
+
+    /** Desativado manualmente com o controle ainda conectado: vale até reconectar. */
+    @Volatile
+    private var suppressed = false
 
     private val _active = MutableStateFlow(false)
     val active: StateFlow<Boolean> = _active.asStateFlow()
@@ -75,121 +59,85 @@ object GamingMode {
     private val _known = MutableStateFlow(false)
     val known: StateFlow<Boolean> = _known.asStateFlow()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Valor exato e síncrono (sem atraso de flow). */
+    val isActive: Boolean
+        get() = manual || (ControllerState.connected.value && !suppressed)
 
-    val isActive: Boolean get() = _active.value
-
-    /** Deve ser chamado depois de SettingsRepository.init(). Idempotente. */
+    /** Chamar depois de SettingsRepository.init(). Idempotente. */
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
-        val appContext = context.applicationContext
-        prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        synchronized(this) {
-            state = state.copy(manual = prefs.getBoolean(KEY_MANUAL, false))
-            publish()
-        }
-        // Espelha o estado real do controle (robustez após morte/recriação do processo:
-        // o receiver pode não reemitir evento se o estado persistido já bater).
-        // As transições são idempotentes: processar a mesma borda duas vezes (aqui e
-        // no receiver) produz exatamente o mesmo estado e a mesma decisão de inibição.
+        val app = context.applicationContext
+        val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = p
+        manual = p.getBoolean(KEY_MANUAL, false)
+        publish()
+        // Espelho: só republica o estado para os coordenadores/UI. NÃO decide nada.
         scope.launch {
-            var lastController: Boolean? = null
             combine(
                 ControllerState.connected,
                 ControllerState.synchronized
             ) { connected, known -> connected to known }
-                .collect { (connected, known) ->
-                    publish()
-                    if (!known) return@collect
-                    if (lastController != connected) {
-                        lastController = connected
-                        if (connected) {
-                            noteControllerConnected()
-                        } else {
-                            noteControllerDisconnected(
-                                SettingsRepository.settings.value.keepGamingModeOnDisconnect
-                            )
-                        }
-                    }
-                }
+                .collect { publish() }
         }
     }
 
-    /**
-     * Borda de conexão. O controle passa a ser uma fonte de ativação, mas a ativação
-     * manual preexistente é PRESERVADA (a desconexão posterior não a reverterá).
-     * A supressão é zerada: conectar sempre reativa o modo.
-     */
+    /** Borda de conexão (chamada só pelo receiver). */
     @Synchronized
-    fun noteControllerConnected() {
-        state = state.copy(controller = true, suppressed = false)
+    fun onControllerConnected() {
+        suppressed = false
         publish()
     }
 
     /**
-     * Borda de desconexão. Retorna true se os efeitos de desconexão devem ser INIBIDOS:
-     *  - modo já estava desativado (nada a reverter);
-     *  - havia ativação manual (o modo não pertence ao controle);
-     *  - opção "manter modo gaming" ligada com o modo ativo (latch manual).
-     * Idempotente: pode ser chamado pelo receiver e pelo espelho de ControllerState.
+     * Borda de desconexão (chamada só pelo receiver).
+     * Retorna true = INIBIR todos os efeitos de desconexão.
      */
     @Synchronized
-    fun noteControllerDisconnected(keep: Boolean): Boolean {
-        val wasActive = state.active
-        val wasManual = state.manual
-        val inhibit = !wasActive || wasManual || keep
-        val latch = keep && wasActive
-        state = Internal(
-            manual = wasManual || latch,
-            controller = false,
-            suppressed = false
-        )
-        persistManual(state.manual)
+    fun onControllerDisconnected(keep: Boolean): Boolean {
+        val inhibit = manual || suppressed
+        suppressed = false
+        if (!inhibit && keep) setManual(true) // latch: o modo passa a ser do usuário
         publish()
         return inhibit
     }
 
     /**
-     * Toggle manual — tile da tela Início e opção do overlay usam exatamente esta função.
-     * Atualiza o estado de forma síncrona e dispara o pipeline correspondente em IO.
-     *
-     * Ao DESATIVAR, executa o MESMO pipeline da desconexão do controle: brilho/energia,
-     * fecha os jogos (ou vai para a home sem root) e, por último, fecha o próprio GameTime.
-     *
-     * Retorna o novo estado (true = modo gaming ativado).
+     * Toggle manual — tile da tela Início e opção do overlay usam esta mesma função.
+     * Ao desativar, roda exatamente o pipeline da desconexão do controle.
+     * Retorna o novo estado (true = ativado).
      */
     fun toggleFromUi(context: Context): Boolean {
-        val appContext = context.applicationContext
-        start(appContext)
+        val app = context.applicationContext
+        start(app)
         val activate: Boolean
         synchronized(this) {
-            activate = !state.active
-            state = if (activate) {
-                state.copy(manual = true, suppressed = false)
+            activate = !isActive
+            if (activate) {
+                suppressed = false
+                setManual(true)
             } else {
-                // Se o controle segue conectado, suprime até a próxima reconexão.
-                state.copy(manual = false, suppressed = state.controller)
+                suppressed = ControllerState.connected.value
+                setManual(false)
             }
-            persistManual(state.manual)
             publish()
         }
         scope.launch {
             if (activate) {
-                GamingActions.applyConnect(appContext, openApp = false)
+                GamingActions.applyConnect(app, openApp = false)
             } else {
-                GamingActions.applyDisconnect(appContext)
+                GamingActions.applyDisconnect(app)
             }
         }
         return activate
     }
 
-    private fun persistManual(value: Boolean) {
-        if (!::prefs.isInitialized) return
-        prefs.edit { putBoolean(KEY_MANUAL, value) }
+    private fun setManual(value: Boolean) {
+        manual = value
+        prefs?.edit { putBoolean(KEY_MANUAL, value) }
     }
 
     private fun publish() {
-        _active.value = state.active
-        _known.value = state.manual || ControllerState.synchronized.value
+        _active.value = isActive
+        _known.value = manual || ControllerState.synchronized.value
     }
 }

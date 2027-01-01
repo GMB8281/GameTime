@@ -35,6 +35,7 @@ import com.marinov.gametime.ui.settings.SettingsFragment
 import com.marinov.gametime.ui.shortcuts.ShortcutsFragment
 
 class MainActivity : AppCompatActivity() {
+
     companion object {
         private const val KEY_SELECTED_SECTION = "selected_section"
         private const val TAG_HOME = "section_home"
@@ -77,7 +78,10 @@ class MainActivity : AppCompatActivity() {
 
     private val closeAppReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == GameTimeActions.ACTION_CLOSE_APP) finishAndRemoveTask()
+            if (intent?.action == GameTimeActions.ACTION_CLOSE_APP) {
+                GameTimeActions.markClosed()
+                finishAndRemoveTask()
+            }
         }
     }
 
@@ -85,7 +89,17 @@ class MainActivity : AppCompatActivity() {
         // Antes do super: a orientação entra em vigor antes de a janela existir (sem "pulo").
         applyControllerOrientationEarly()
         super.onCreate(savedInstanceState)
+
+        // O modo gaming foi desativado e o sistema nos relançou (ex.: ainda como Home)
+        // ou a Activity foi recriada no meio do fechamento: fecha na hora.
+        if (GameTimeActions.shouldCloseOnStart()) {
+            GameTimeActions.markClosed()
+            finishAndRemoveTask()
+            return
+        }
+
         bindControllerOrientation()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             enableEdgeToEdge()
         }
@@ -94,9 +108,11 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.main_root),
             applyInsetsAsPadding = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         )
+
         val restoredId = savedInstanceState?.getInt(KEY_SELECTED_SECTION) ?: R.id.nav_home
         // Recriação (rotação/retorno de outra Activity) NÃO zera o scroll: só a troca de aba.
         currentSectionTag = if (savedInstanceState != null) tagFor(restoredId) else null
+
         // BottomNavigationView (retrato) ou NavigationRailView (paisagem/tablet)
         navigationBar = findViewById(R.id.navigation_bar)
         navigationBar.setOnItemSelectedListener { item ->
@@ -104,12 +120,14 @@ class MainActivity : AppCompatActivity() {
             true
         }
         navigationBar.selectedItemId = restoredId
+
         ContextCompat.registerReceiver(
             this,
             closeAppReceiver,
             IntentFilter(GameTimeActions.ACTION_CLOSE_APP),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+
         ControllerService.start(this)
         if (savedInstanceState == null) startOnboarding()
     }
@@ -123,6 +141,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (GameTimeActions.shouldCloseOnStart()) {
+            GameTimeActions.markClosed()
+            finishAndRemoveTask()
+            return
+        }
         // Estamos em primeiro plano: o overlay não deve ficar por cima do nosso app,
         // e o rastreador precisa saber que o "app atual" somos nós (Home não faz nada aqui).
         GameOverlayController.dismiss()
@@ -134,7 +157,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putInt(KEY_SELECTED_SECTION, navigationBar.selectedItemId)
+        if (::navigationBar.isInitialized) {
+            outState.putInt(KEY_SELECTED_SECTION, navigationBar.selectedItemId)
+        }
     }
 
     override fun onDestroy() {
@@ -146,6 +171,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- Navegação por fragments (add/hide/show preserva estado e foco) ----
+
     private fun tagFor(itemId: Int): String = when (itemId) {
         R.id.nav_shortcuts -> TAG_SHORTCUTS
         R.id.nav_settings -> TAG_SETTINGS
@@ -156,6 +182,7 @@ class MainActivity : AppCompatActivity() {
         val tag = tagFor(itemId)
         val sectionChanged = tag != currentSectionTag
         currentSectionTag = tag
+
         val fm = supportFragmentManager
         val tx = fm.beginTransaction()
         tx.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_FADE)
@@ -167,6 +194,7 @@ class MainActivity : AppCompatActivity() {
             tx.add(R.id.nav_host_container, createFragment(tag), tag)
         }
         tx.commit()
+
         // Trocar de seção sempre começa no topo. Voltar do picker (mesma seção) mantém a posição.
         if (sectionChanged) {
             (fm.findFragmentByTag(tag) as? ScrollResettable)?.resetScrollToTop()
@@ -182,6 +210,7 @@ class MainActivity : AppCompatActivity() {
     // ---- Onboarding: notificações → bluetooth → WRITE_SETTINGS → root ----
     // (Sem pedir isenção de bateria: restrito pela política da Play.
     //  Quem mantém o app vivo em segundo plano é o foreground service com notificação.)
+
     private fun startOnboarding() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
                 this,

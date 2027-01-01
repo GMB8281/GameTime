@@ -23,22 +23,18 @@ import com.marinov.gametime.logic.settings.DisconnectAction
 import com.marinov.gametime.logic.settings.SettingsRepository
 
 /**
- * Pipeline de ações do modo gaming — o MESMO para eventos do controle e para o
- * toggle manual (tile da tela Início e opção do overlay).
+ * Pipeline de ações do modo gaming — o MESMO para o controle e para o toggle manual
+ * (tile da tela Início e opção do overlay). Rodar em IO.
  *
- * A rotação global, o Não Perturbe e o overlay/launcher são reconciliados por
- * coordenadores a partir de GamingMode.active; aqui ficam apenas as ações de evento
- * (brilho, modos de energia, abrir o app, fechar jogos, fechar a nossa UI). Rodar em IO.
+ * Rotação global, Não Perturbe e overlay são reconciliados pelos coordenadores a partir
+ * de GamingMode.active; aqui ficam as ações de evento.
  */
 object GamingActions {
 
     private const val TAG = "GameTimeActions"
     private const val EVENT_NOTIFICATION_ID = 1002
 
-    /**
-     * Ações de ativação do modo gaming.
-     * [openApp] = false no toggle manual (o usuário já está no app/overlay).
-     */
+    /** Ativação. [openApp] = false no toggle manual (o usuário já está no app/overlay). */
     suspend fun applyConnect(context: Context, openApp: Boolean) {
         val settings = SettingsRepository.settings.value
         applyBrightness(context, settings.brightnessOnConnect)
@@ -49,39 +45,36 @@ object GamingActions {
     }
 
     /**
-     * Ações de desativação do modo gaming — caminho ÚNICO, idêntico para:
-     *  - desconexão real do controle;
-     *  - "Desativar modo gaming" no overlay;
-     *  - "Desativar modo gaming" na tela Início.
-     *
-     * Ordem: brilho/energia → fecha todos os jogos (root) ou vai para a home (sem root)
-     * → restaura o launcher anterior (se ainda formos o Home) → POR ÚLTIMO fecha a nossa
-     * UI, de forma robusta (tasks + Activities), sem encerrar o processo/serviço.
-     * Tudo respeita a ação configurada para desconexão.
+     * Desativação — caminho ÚNICO para desconexão do controle, tile da Início e overlay:
+     *  1) brilho/energia configurados para a desconexão;
+     *  2) fecha TODOS os jogos (root) ou vai para a home (sem root), se a ação estiver ligada;
+     *  3) restaura o launcher anterior (antes de fechar, senão o sistema nos relança);
+     *  4) fecha o nosso app.
+     * Os passos 3 e 4 acontecem SEMPRE que o modo gaming é desativado.
      */
     suspend fun applyDisconnect(context: Context) {
         val settings = SettingsRepository.settings.value
         applyBrightness(context, settings.brightnessOnDisconnect)
         applyPowerMode(context, settings.powerModeOnDisconnect)
-        if (settings.onDisconnect != DisconnectAction.CLOSE_GAMES) return
-        if (RootShell.isRootAvailable()) {
-            closeAllGames(context)
-        } else {
-            goHome(context)
-        }
-        // Se ainda somos o launcher padrão, o sistema relançaria o GameTime imediatamente
-        // após o finish (era por isso que o app "não fechava"). Devolvemos o launcher
-        // ANTES de fechar a UI — idempotente com o OverlayLauncherCoordinator.
-        if (LauncherController.isOurHome(context)) {
-            if (!LauncherController.restorePrevious(context)) {
-                Log.w(TAG, "Launcher anterior não restaurado; o fechamento da UI ficará adiado")
+
+        if (settings.onDisconnect == DisconnectAction.CLOSE_GAMES) {
+            if (RootShell.isRootAvailable()) {
+                closeAllGames(context)
+            } else {
+                goHome(context)
             }
         }
-        // Fecha o próprio GameTime DEPOIS que os jogos foram encerrados.
+
+        // Devolve o launcher ANTES de fechar a UI (idempotente com OverlayLauncherCoordinator).
+        if (LauncherController.isOurHome(context)) {
+            if (!LauncherController.restorePrevious(context)) {
+                Log.w(TAG, "Launcher anterior não restaurado agora; coordenador tentará de novo")
+            }
+        }
+
         GameTimeActions.closeApp(context)
     }
 
-    /** Modos de energia são independentes das ações de abrir/fechar apps. */
     private fun applyPowerMode(context: Context, mode: PowerMode?) {
         if (mode == null) return
         if (!SmartPack.applyMode(context, mode)) {
@@ -97,9 +90,8 @@ object GamingActions {
     }
 
     /**
-     * Encerra de verdade TODOS os jogos (detectados + cadastrados), listando os pacotes
-     * e executando `am force-stop` para cada um com root. O próprio GameTime nunca entra
-     * na lista (allGamePackagesNow remove o nosso pacote).
+     * Encerra de verdade TODOS os jogos (os da grade + detectados + cadastrados),
+     * com `am force-stop` por pacote via root.
      */
     private suspend fun closeAllGames(context: Context) {
         val packages = GameRepository.allGamePackagesNow()
@@ -123,12 +115,10 @@ object GamingActions {
         try {
             context.startActivity(homeIntent)
         } catch (_: Exception) {
-            // Sem root e em background, o Android pode bloquear. Segue sem crash.
         }
     }
 
     private fun openGameTime(context: Context) {
-        // 1) App em primeiro plano → startActivity normal.
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
         if (isAppInForeground() && launchIntent != null) {
             try {
@@ -137,12 +127,10 @@ object GamingActions {
             } catch (_: Exception) {
             }
         }
-        // 2) Background → via root (am start), contornando o bloqueio do Android 10+.
         if (RootShell.isRootAvailable()) {
             val component = ComponentName(context.packageName, GameTimeActions.MAIN_ACTIVITY)
             if (RootShell.launchActivity(component.flattenToString())) return
         }
-        // 3) Sem root → notificação clicável.
         showOpenNotification(context)
     }
 
@@ -172,7 +160,6 @@ object GamingActions {
         try {
             NotificationManagerCompat.from(context).notify(EVENT_NOTIFICATION_ID, notification)
         } catch (_: Exception) {
-            // Permissão de notificação negada — segue sem crashar.
         }
     }
 }

@@ -1,11 +1,9 @@
 package com.marinov.gametime.logic.bluetooth
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.annotation.RequiresPermission
 import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.gaming.GamingActions
 import com.marinov.gametime.logic.gaming.GamingMode
@@ -15,13 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Executa as ações configuradas para os eventos do controle.
- *
- * O estado do modo gaming (manual + controle + latch "manter ao desconectar") é
- * decidido pelo GamingMode; aqui só disparamos o pipeline correspondente — o mesmo
- * usado pelo tile da tela Início e pelo overlay.
- * Com a desconexão inibida, NADA é executado (brilho, energia, fechar jogos, rotação,
- * DND e launcher permanecem).
+ * ÚNICO ponto de decisão sobre os eventos do controle.
+ * O GamingMode apenas guarda/publica estado — ele não processa esses eventos por conta
+ * própria, então não há processamento duplicado da mesma borda.
  */
 class ControllerEventReceiver : BroadcastReceiver() {
 
@@ -41,26 +35,22 @@ class ControllerEventReceiver : BroadcastReceiver() {
         }
     }
 
-    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     private suspend fun handle(context: Context, intent: Intent) {
         SettingsRepository.init(context)
         GameRepository.init(context)
         GamingMode.start(context)
-        val settings = SettingsRepository.settings.value
         when (intent.action) {
             ControllerService.ACTION_CONTROLLER_CONNECTED -> {
-                GamingMode.noteControllerConnected()
-                if (GamingMode.isActive) {
-                    // Rotação, DND e overlay são reconciliados pelos coordenadores.
-                    GamingActions.applyConnect(context, openApp = true)
-                }
+                GamingMode.onControllerConnected()
+                // Rotação, DND e overlay/launcher são reconciliados pelos coordenadores.
+                GamingActions.applyConnect(context, openApp = true)
             }
             ControllerService.ACTION_CONTROLLER_DISCONNECTED -> {
-                val inhibit = GamingMode.noteControllerDisconnected(
-                    settings.keepGamingModeOnDisconnect
+                val inhibit = GamingMode.onControllerDisconnected(
+                    SettingsRepository.settings.value.keepGamingModeOnDisconnect
                 )
                 if (inhibit) {
-                    Log.i(TAG, "Desconexão inibida: modo gaming mantido pelo usuário")
+                    Log.i(TAG, "Desconexão inibida: o modo gaming pertence ao usuário")
                     return
                 }
                 GamingActions.applyDisconnect(context)

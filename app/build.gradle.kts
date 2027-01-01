@@ -15,8 +15,8 @@ android {
         applicationId = "com.marinov.gametime"
         minSdk = 24
         targetSdk = 37
-        versionCode = 20261231
-        versionName = "1.20261231"
+        versionCode = 20270101
+        versionName = "1.20270101"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
