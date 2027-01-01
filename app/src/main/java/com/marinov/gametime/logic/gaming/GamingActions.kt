@@ -1,13 +1,11 @@
 package com.marinov.gametime.logic.gaming
 
-import android.Manifest
 import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.marinov.gametime.R
@@ -16,6 +14,7 @@ import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.display.BrightnessController
 import com.marinov.gametime.logic.display.ScreenBrightness
 import com.marinov.gametime.logic.notifications.NotificationChannels
+import com.marinov.gametime.logic.overlay.LauncherController
 import com.marinov.gametime.logic.power.PowerMode
 import com.marinov.gametime.logic.power.SmartPack
 import com.marinov.gametime.logic.root.RootShell
@@ -29,7 +28,7 @@ import com.marinov.gametime.logic.settings.SettingsRepository
  *
  * A rotação global, o Não Perturbe e o overlay/launcher são reconciliados por
  * coordenadores a partir de GamingMode.active; aqui ficam apenas as ações de evento
- * (brilho, modos de energia, abrir o app, fechar jogos). Rodar em IO.
+ * (brilho, modos de energia, abrir o app, fechar jogos, fechar a nossa UI). Rodar em IO.
  */
 object GamingActions {
 
@@ -40,8 +39,7 @@ object GamingActions {
      * Ações de ativação do modo gaming.
      * [openApp] = false no toggle manual (o usuário já está no app/overlay).
      */
-    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
-    fun applyConnect(context: Context, openApp: Boolean) {
+    suspend fun applyConnect(context: Context, openApp: Boolean) {
         val settings = SettingsRepository.settings.value
         applyBrightness(context, settings.brightnessOnConnect)
         applyPowerMode(context, settings.powerModeOnConnect)
@@ -57,8 +55,9 @@ object GamingActions {
      *  - "Desativar modo gaming" na tela Início.
      *
      * Ordem: brilho/energia → fecha todos os jogos (root) ou vai para a home (sem root)
-     * → POR ÚLTIMO, depois que os jogos foram encerrados, fecha o próprio GameTime sem
-     * forçar encerramento do processo. Tudo respeita a ação configurada para desconexão.
+     * → restaura o launcher anterior (se ainda formos o Home) → POR ÚLTIMO fecha a nossa
+     * UI, de forma robusta (tasks + Activities), sem encerrar o processo/serviço.
+     * Tudo respeita a ação configurada para desconexão.
      */
     suspend fun applyDisconnect(context: Context) {
         val settings = SettingsRepository.settings.value
@@ -66,12 +65,20 @@ object GamingActions {
         applyPowerMode(context, settings.powerModeOnDisconnect)
         if (settings.onDisconnect != DisconnectAction.CLOSE_GAMES) return
         if (RootShell.isRootAvailable()) {
-            closeAllGames()
+            closeAllGames(context)
         } else {
             goHome(context)
         }
+        // Se ainda somos o launcher padrão, o sistema relançaria o GameTime imediatamente
+        // após o finish (era por isso que o app "não fechava"). Devolvemos o launcher
+        // ANTES de fechar a UI — idempotente com o OverlayLauncherCoordinator.
+        if (LauncherController.isOurHome(context)) {
+            if (!LauncherController.restorePrevious(context)) {
+                Log.w(TAG, "Launcher anterior não restaurado; o fechamento da UI ficará adiado")
+            }
+        }
         // Fecha o próprio GameTime DEPOIS que os jogos foram encerrados.
-        GameTimeActions.broadcastCloseApp(context)
+        GameTimeActions.closeApp(context)
     }
 
     /** Modos de energia são independentes das ações de abrir/fechar apps. */
@@ -94,7 +101,7 @@ object GamingActions {
      * e executando `am force-stop` para cada um com root. O próprio GameTime nunca entra
      * na lista (allGamePackagesNow remove o nosso pacote).
      */
-    private suspend fun closeAllGames() {
+    private suspend fun closeAllGames(context: Context) {
         val packages = GameRepository.allGamePackagesNow()
         if (packages.isEmpty()) {
             Log.i(TAG, "Nenhum jogo para encerrar")
@@ -120,7 +127,6 @@ object GamingActions {
         }
     }
 
-    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     private fun openGameTime(context: Context) {
         // 1) App em primeiro plano → startActivity normal.
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -146,7 +152,6 @@ object GamingActions {
         return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
-    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     private fun showOpenNotification(context: Context) {
         val intent = Intent().setComponent(
             ComponentName(context.packageName, GameTimeActions.MAIN_ACTIVITY)

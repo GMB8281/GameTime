@@ -3,6 +3,7 @@ package com.marinov.gametime
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
+import com.marinov.gametime.logic.actions.AppCloseController
 import com.marinov.gametime.logic.apps.GameRepository
 import com.marinov.gametime.logic.display.SystemRotationCoordinator
 import com.marinov.gametime.logic.gaming.GamingMode
@@ -22,6 +23,9 @@ class GameTimeApp : Application() {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         // Material 3 Expressive + cores dinâmicas (Android 12+)
         DynamicColors.applyToActivitiesIfAvailable(this)
+        // Rastreia as Activities do processo para poder fechar a UI de forma confiável
+        // (mesmo com a Activity destruída ou em recriação por mudança de rotação).
+        AppCloseController.init(this)
         NotificationChannels.create(this)
         RootAvailability.init(this)
         SettingsRepository.init(this)
